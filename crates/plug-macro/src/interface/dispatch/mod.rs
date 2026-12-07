@@ -1,44 +1,13 @@
-use std::ops::Deref;
-
 use proc_macro2::TokenStream;
 use syn::{
-    Path, Result, Token,
+    Ident, Path, Result, Token,
     parse::{Parse, ParseStream},
 };
 
-use crate::{
-    interface::{InterfaceShape, Mode},
-    parse::Many,
-};
+use crate::{interface::Mode, method::Method, parse::Many};
 
 pub mod direct;
 pub mod dynamic;
-
-impl Deref for super::Mode {
-    type Target = DispatchMode;
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Dynamic => &DispatchMode::Dynamic,
-            _ => &DispatchMode::Direct,
-        }
-    }
-}
-
-#[derive(Default)]
-pub enum DispatchMode {
-    /// similar to enum-dispatch
-    #[default]
-    Direct,
-
-    /// similar to rustc's trait objects
-    Dynamic,
-}
-
-impl DispatchMode {
-    pub fn supports_const(&self) -> bool {
-        matches!(self, Self::Direct)
-    }
-}
 
 // `codegen` should provide the following Items:
 // `ALL` - array of all located tags
@@ -48,18 +17,18 @@ pub struct DispatchCode {
     pub codegen: TokenStream,
 }
 
-//
-
 pub struct DispatchTarget {
     mode: Mode,
     paths: Option<Vec<Path>>,
 }
 
-impl Deref for DispatchTarget {
-    type Target = Mode;
-
-    fn deref(&self) -> &Self::Target {
+impl DispatchTarget {
+    pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    pub fn supports_const(&self) -> bool {
+        !matches!(self.mode, Mode::Dynamic)
     }
 }
 
@@ -93,9 +62,9 @@ impl Parse for DispatchTarget {
     }
 }
 
-pub fn dispatch(shape: InterfaceShape) -> Result<DispatchCode> {
-    match **shape.dispatch_target {
-        DispatchMode::Dynamic => dynamic::dispatch(shape),
-        DispatchMode::Direct => direct::dispatch(shape),
+pub fn dispatch(target: &DispatchTarget, name: &Ident, methods: &[Method]) -> Result<DispatchCode> {
+    match target.mode {
+        Mode::Dynamic => dynamic::dispatch(),
+        _ => direct::dispatch(target, name, methods),
     }
 }

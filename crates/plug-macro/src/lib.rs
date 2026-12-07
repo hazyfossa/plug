@@ -5,9 +5,8 @@
 // [ ] (try to) rewrite attr parsing
 // [ ] tag runtime parsing
 // [ ] resolve `cfg` attrs
-// [ ] Reuse codegen infra for dispatch
 
-use proc_macro2::TokenStream;
+use proc_macro::TokenStream;
 use syn::{Attribute, ItemImpl, ItemStruct, ItemTrait, Result, Token, Visibility, parse::Parse};
 
 mod interface;
@@ -20,8 +19,25 @@ use utils::*;
 
 const NAME: &str = "plug";
 
-define!(attribute plug = plug_impl);
-define!(fn_like #[doc(hidden)] __import_advance = meta_passing::import_advance);
+#[proc_macro_attribute]
+pub fn plug(attrs: TokenStream, input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as Code);
+    expand(plug_impl(attrs.into(), input))
+}
+
+#[proc_macro]
+#[doc(hidden)]
+pub fn __import_advance(input: TokenStream) -> TokenStream {
+    let chain = syn::parse_macro_input!(input as meta_passing::ImportChain);
+    expand(meta_passing::import_advance(chain))
+}
+
+fn expand(result: Result<proc_macro2::TokenStream>) -> TokenStream {
+    match result {
+        Ok(tokens) => tokens.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
 
 enum Code {
     Struct(ItemStruct),
@@ -49,7 +65,7 @@ impl Parse for Code {
     }
 }
 
-fn plug_impl(attrs: TokenStream, input: Code) -> Result<TokenStream> {
+fn plug_impl(attrs: proc_macro2::TokenStream, input: Code) -> Result<proc_macro2::TokenStream> {
     match input {
         Code::Trait(x) => interface::trait_to_interface(syn::parse2(attrs)?, x),
         Code::Impl(x) => interface::register_impl(syn::parse2(attrs)?, x),

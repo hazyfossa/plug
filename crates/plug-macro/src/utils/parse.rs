@@ -1,7 +1,6 @@
-#![allow(dead_code)]
 use std::marker::PhantomData;
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::{ToTokens, TokenStreamExt, quote};
 use syn::{
     Attribute, Ident, Path, Result, Token,
@@ -10,7 +9,7 @@ use syn::{
     spanned::Spanned,
 };
 
-use crate::bail;
+use crate::{TokenDef, bail};
 
 // TODO: newtype-less parsing via macro_rules
 
@@ -49,7 +48,7 @@ where
     for<'a> &'a C: IntoIterator<Item = &'a T>,
 {
     fn to_tokens(&self, tokens: &mut TokenStream) {
-        tokens.append_terminated(&self.inner, Token![,](Span::call_site()));
+        tokens.append_terminated(&self.inner, TokenDef![,]);
     }
 }
 

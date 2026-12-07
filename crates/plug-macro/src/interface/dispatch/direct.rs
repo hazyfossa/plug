@@ -1,15 +1,15 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Ident, Path, Result, parse_quote};
+use syn::{Expr, Ident, Path, Result, parse_quote};
 
 use crate::{
     amyhow, derive_data,
-    interface::{InterfaceShape, implement::registered_module_object_marker},
+    interface::{Mode, implement::registered_module_object_marker},
     method::{CallTarget, Method, MethodKind},
     parse::PathExt,
 };
 
-use super::{DispatchCode, Mode};
+use super::{DispatchCode, DispatchTarget};
 
 // Technically, this is a self-referrential struct
 struct ImplRef {
@@ -25,33 +25,33 @@ impl ImplRef {
     }
 }
 
-fn branch(method: &Method, impl_: &ImplRef) -> TokenStream {
+fn branch(method: &Method, impl_: &ImplRef, obj: &Expr) -> TokenStream {
     let ImplRef { path, variant } = impl_;
 
     match method.kind() {
         MethodKind::Stateful => {
-            let call = method.call(CallTarget::Impl, &parse_quote!(obj));
-
+            let call = method.call(CallTarget::Impl, obj);
             quote! { Self::#variant(obj) => #call }
         }
         MethodKind::Associated => {
             let tag = impl_.tag();
-            let call = method.call(CallTarget::Impl, path);
+            let call = method.call(CallTarget::Impl, &parse_quote!(#path));
             quote! { #tag => #call }
         }
     }
 }
 
 fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
-    let determinant = match &method.kind() {
+    let determinant = match method.kind() {
         MethodKind::Stateful => quote! { self },
         MethodKind::Associated => quote! { tag },
     };
 
-    let branches = impls.iter().map(|impl_| branch(method, impl_));
+    let obj = parse_quote!(obj);
+    let branches = impls.iter().map(|impl_| branch(method, impl_, &obj));
 
-    let sig = &method.signature(CallTarget::Interface);
-    let content = quote! { pub #sig {
+    let sig = method.signature(CallTarget::Interface);
+    quote! { pub #sig {
         match #determinant {
             #(#branches,)*
 
@@ -62,12 +62,10 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
             // TODO: this may cause errors with const-dispatch
             _ => panic!("Caught an invalid tag. Most likely, an erroneous ::define exists somewhere."),
         }
-    }};
-
-    content
+    }}
 }
 
-fn dispatch_all_methods(impls: Vec<ImplRef>, methods: Vec<Method>) -> Result<DispatchCode> {
+fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method]) -> DispatchCode {
     let paths: Vec<_> = impls.iter().map(|x| &x.path).collect();
     let variants: Vec<_> = impls.iter().map(|x| &x.variant).collect();
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
@@ -76,7 +74,7 @@ fn dispatch_all_methods(impls: Vec<ImplRef>, methods: Vec<Method>) -> Result<Dis
     let dispatched_methods = methods
         .iter()
         .filter(|m| m.requires_dispatch())
-        .map(|m| dispatch_one_method(&impls, m));
+        .map(|m| dispatch_one_method(impls, m));
 
     let derive_data = derive_data();
 
@@ -105,43 +103,40 @@ fn dispatch_all_methods(impls: Vec<ImplRef>, methods: Vec<Method>) -> Result<Dis
         )*
     };
 
-    Ok(DispatchCode { codegen })
+    DispatchCode { codegen }
 }
 
-fn resolve_impls(shape: &InterfaceShape) -> Option<Vec<ImplRef>> {
-    let paths = shape
-        .dispatch_target
+fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> {
+    let paths = target
         .paths
-        .as_ref()
-        .filter(|p| !p.is_empty())?;
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(
+            || amyhow!(name => "At least one impl or `dyn` is required for interface dispatch"),
+        )?;
 
-    let impls = paths
+    paths
         .iter()
         .map(|path| {
-            let variant = path.last_ident().unwrap().clone();
+            let variant = path.last_ident()?.clone();
 
-            let path = match shape.dispatch_target.mode {
+            let path = match target.mode {
                 Mode::FromMod => {
-                    let marker = registered_module_object_marker(&shape.name);
+                    let marker = registered_module_object_marker(name);
                     path.join(marker)
                 }
                 _ => path.clone(),
             };
 
-            ImplRef { variant, path }
+            Ok(ImplRef { variant, path })
         })
-        .collect();
-
-    Some(impls)
+        .collect()
 }
 
-pub fn dispatch(shape: InterfaceShape) -> Result<DispatchCode> {
+pub fn dispatch(target: &DispatchTarget, name: &Ident, methods: &[Method]) -> Result<DispatchCode> {
     // TODO: consider making "dyn" the default, switch to static when first impl seen
     // Pros: no annoying error on first write
     // Cons: goes against "make perf cost explicit"
-    let impls = resolve_impls(&shape).ok_or(
-        amyhow!(shape.name => "At least one impl or `dyn` is required for interface dispatch"),
-    )?;
-
-    dispatch_all_methods(impls, shape.methods)
+    let impls = resolve_impls(target, name)?;
+    Ok(dispatch_all_methods(&impls, methods))
 }

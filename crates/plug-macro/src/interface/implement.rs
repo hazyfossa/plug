@@ -6,7 +6,7 @@ use syn::{
 };
 
 use crate::{
-    bail,
+    TokenDef, bail,
     interface::{InterfaceMeta, Mode},
     meta_passing::with_import,
     method::{CallTarget, FnKind, Method},
@@ -44,7 +44,7 @@ impl Impl {
         inherent.vis = parse_quote!(pub(crate)); // TODO: consider the implications of this
         inherent.attrs.push(parse_quote!(#[doc(hidden)]));
         inherent.sig.ident = const_redirect(&func.sig.ident);
-        inherent.sig.constness = parse_quote!(const);
+        inherent.sig.constness = Some(TokenDef![const]);
 
         self.inherents.push(inherent.to_token_stream());
     }
@@ -55,21 +55,25 @@ impl Impl {
         if matches!(method.fn_kind, FnKind::Const) {
             self.copy_to_inherent(func);
 
-            let call_inherent = method.call_via_self(CallTarget::Impl);
-            func.block = parse_quote!({ #call_inherent });
+            let call = method.call_via_self(CallTarget::Impl);
+            func.block = parse_quote!({ #call });
         };
 
         Ok(())
     }
 
     fn codegen(self) -> Result<TokenStream> {
-        let object = self.object.clone();
-        let inherents = self.inherents.clone();
+        let Self {
+            interface,
+            object,
+            inherents,
+            methods,
+        } = self;
 
         let ctx = Context {
-            object: self.object,
-            interface: self.interface,
-            impl_methods: self.methods.into(),
+            object: object.clone(),
+            interface,
+            impl_methods: methods.into(),
         };
 
         let meta = ctx.interface.join(format_ident!("__meta"));
@@ -96,13 +100,15 @@ parse!(
 );
 
 fn interface_from_impl(input: &ItemImpl) -> Option<Path> {
-    let mut path = input.trait_.clone()?.0;
-    let last_ident = path.segments.pop()?.ident;
-    let _ = path.segments.pop_punct()?;
+    let (path, _) = input.trait_.as_ref()?;
 
-    if last_ident != "Interface" {
+    if path.segments.len() < 2 || path.segments.last()?.ident != "Interface" {
         return None;
-    };
+    }
+
+    let mut path = path.clone();
+    path.segments.pop();
+    path.segments.pop_punct();
 
     Some(path)
 }
@@ -117,8 +123,8 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
     // that implements "plug::Object". It only saves downstream code from working with
     // obviously wrong inputs (since, for example, plug::Object will surely never be
     // implemented for a slice or tuple)
-    let object = match *input.self_ty {
-        Type::Path(ref x) => x.path.clone(),
+    let object = match &*input.self_ty {
+        Type::Path(x) => x.path.clone(),
         other => bail!(other => "Interfaces can only be implemented on objects"),
     };
 

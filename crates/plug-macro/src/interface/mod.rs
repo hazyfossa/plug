@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use darling::FromAttributes;
 use proc_macro2::TokenStream;
@@ -110,8 +110,8 @@ impl InterfaceShape {
     }
 
     fn export_meta(&self) -> Result<TokenStream> {
-        let mut variable_async_methods = HashSet::new();
-        let mut const_methods = HashSet::new();
+        let mut variable_async_methods = BTreeSet::new();
+        let mut const_methods = BTreeSet::new();
 
         for method in &self.methods {
             let ident = &method.name;
@@ -127,34 +127,35 @@ impl InterfaceShape {
         }
 
         let data = InterfaceMeta {
-            mode: self.dispatch_target.clone(),
+            mode: self.dispatch_target.mode().clone(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
         };
 
-        let exported_meta = export(format_ident!("__meta"), data)?;
-
-        Ok(exported_meta)
+        Ok(export(format_ident!("__meta"), data))
     }
 
     fn codegen(self) -> Result<TokenStream> {
-        let tag_repr = &self
-            .options
+        let Self {
+            name,
+            options,
+            dispatch_target,
+            methods,
+            final_methods,
+        } = self;
+
+        let tag_repr = options
             .tag_repr
-            .clone()
-            .unwrap_or(parse_quote! { &'static str });
+            .unwrap_or_else(|| parse_quote! { &'static str });
 
-        let final_methods = self.final_methods.clone();
+        let maybe_remote = options
+            .is_remote
+            .then(|| remote_codegen(&methods, format_ident!("remote"), format_ident!("Object")))
+            .transpose()?;
 
-        let maybe_remote = self.options.is_remote.then_some(remote_codegen(
-            &self.methods,
-            format_ident!("remote"),
-            format_ident!("Object"),
-        )?);
+        let DispatchCode { codegen } = dispatch::dispatch(&dispatch_target, &name, &methods)?;
 
         let derive_data = derive_data();
-
-        let DispatchCode { codegen } = dispatch::dispatch(self)?;
 
         let content = quote! {
             #codegen // ALL, Config, Object
@@ -227,7 +228,7 @@ pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Resul
 parse!(
     struct InterfaceMeta {
         mode: Mode,
-        const_methods: Many<Ident, HashSet<Ident>>,
-        variable_async_methods: Many<Ident, HashSet<Ident>>,
+        const_methods: Many<Ident, BTreeSet<Ident>>,
+        variable_async_methods: Many<Ident, BTreeSet<Ident>>,
     }
 );
