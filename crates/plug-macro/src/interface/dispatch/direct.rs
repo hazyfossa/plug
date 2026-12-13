@@ -98,6 +98,9 @@ fn product_type(name: &Ident, derives: &[Path], fields: &[(Ident, Type)]) -> Tok
 
     quote! {
         #maybe_derive
+        // silences confusing "unused field" errors,
+        // which, for example, happen on interfaces without stateful methods
+        #[allow(unused)]
         pub enum #name {
             #(#variants(#types),)*
         }
@@ -133,6 +136,7 @@ fn dispatch_all_methods(
             (impl_.variant.clone(), parse_quote!(#path))
         })
         .collect();
+
     let object = product_type(&format_ident!("Object"), &traits, &object_fields);
 
     let assoc_products = assoc_types.iter().map(|assoc| {
@@ -141,7 +145,10 @@ fn dispatch_all_methods(
             .iter()
             .map(|impl_| {
                 let path = &impl_.path;
-                (impl_.variant.clone(), parse_quote!(<#path as Interface>::#name))
+                (
+                    impl_.variant.clone(),
+                    parse_quote!(<#path as Interface>::#name),
+                )
             })
             .collect();
         product_type(name, &assoc.bounds, &fields)

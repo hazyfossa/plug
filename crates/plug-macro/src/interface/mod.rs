@@ -12,7 +12,7 @@ use crate::{
     bail, derive_data, ensure_empty_tokens,
     meta_passing::export,
     method::{FnKind, Method},
-    parse::{Many, parse, parse_attrs},
+    parse::{Bracketed, Many, parse, parse_attrs},
     remote::remote_codegen,
     retain_by_mask,
 };
@@ -49,6 +49,7 @@ struct InterfaceOptions {
 pub struct AssocType {
     pub name: Ident,
     pub bounds: Vec<Path>,
+    pub default: Option<Type>,
 }
 
 // TODO: Trimmed version (ShapeForDispatch)
@@ -93,7 +94,7 @@ impl InterfaceShape {
 
         // Associated types are collected first so that method signatures can
         // bind `Self::Assoc` to the ancillary product type regardless of item order.
-        for item in &input.items {
+        for item in &mut input.items {
             if let TraitItem::Type(assoc) = item {
                 this.register_assoc_type(assoc)?;
             }
@@ -123,16 +124,13 @@ impl InterfaceShape {
         Ok(this)
     }
 
-    fn register_assoc_type(&mut self, assoc: &TraitItemType) -> Result<()> {
+    fn register_assoc_type(&mut self, assoc: &mut TraitItemType) -> Result<()> {
         if matches!(self.dispatch_target.mode(), Mode::Dynamic) {
             bail!(assoc => "Associated types are not supported with dynamic dispatch");
         }
         ensure_empty_tokens!(assoc.generics.params, "Generic associated types are TBD");
         if assoc.generics.where_clause.is_some() {
             bail!(assoc => "Where clauses on associated types are TBD");
-        }
-        if let Some((_, default)) = &assoc.default {
-            bail!(default => "Defaults on associated types are TBD");
         }
 
         // Bounds become derives on the product type, just like supertraits do
@@ -146,9 +144,14 @@ impl InterfaceShape {
             })
             .collect::<Result<_>>()?;
 
+        // The default is stripped from the trait and re-applied through the
+        // interface meta to impls that leave the associated type unset.
+        let default = assoc.default.take().map(|(_, ty)| ty);
+
         self.assoc_types.push(AssocType {
             name: assoc.ident.clone(),
             bounds,
+            default,
         });
         Ok(())
     }
@@ -185,8 +188,20 @@ impl InterfaceShape {
             };
         }
 
+        let assoc_defaults: Vec<AssocDefault> = self
+            .assoc_types
+            .iter()
+            .filter_map(|assoc| {
+                assoc.default.as_ref().map(|ty| AssocDefault {
+                    name: assoc.name.clone(),
+                    ty: ty.clone(),
+                })
+            })
+            .collect();
+
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
+            assoc_defaults: Many::from(assoc_defaults).into(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
         };
@@ -286,8 +301,17 @@ pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Resul
 // Interface meta is imported by impls
 
 parse!(
+    struct AssocDefault {
+        name: Ident,
+        ty: Type,
+    }
+);
+
+parse!(
     struct InterfaceMeta {
         mode: Mode,
+        // Bracketed so the greedy `Many` collections below cannot consume it.
+        assoc_defaults: Bracketed<Many<AssocDefault>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
         variable_async_methods: Many<Ident, BTreeSet<Ident>>,
     }

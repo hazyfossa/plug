@@ -62,7 +62,7 @@ impl Impl {
         Ok(())
     }
 
-    fn codegen(self) -> Result<TokenStream> {
+    fn codegen(self, input: ItemImpl) -> Result<TokenStream> {
         let Self {
             interface,
             object,
@@ -73,6 +73,7 @@ impl Impl {
         let ctx = Context {
             object: object.clone(),
             interface,
+            item_impl: input,
             impl_methods: methods.into(),
         };
 
@@ -95,6 +96,7 @@ parse!(
     struct Context {
         object: Path,
         interface: Path,
+        item_impl: ItemImpl,
         impl_methods: Many<Signature>,
     }
 );
@@ -148,22 +150,42 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
         }
     }
 
-    let codegen = impl_.codegen()?;
+    // The impl is emitted in the meta-import continuation, where interface
+    // defaults can be applied to unset associated types before emission.
+    let codegen = impl_.codegen(input)?;
     let content = quote! {
-        #input #tagged_impl #codegen
+        #tagged_impl #codegen
     };
     Ok(content)
 }
 
 fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream> {
-    let object = ctx.object;
+    let Context {
+        object,
+        interface,
+        mut item_impl,
+        impl_methods,
+    } = ctx;
+
+    for default in meta.assoc_defaults.inner.inner {
+        let name = default.name;
+        let ty = default.ty;
+
+        let already_set = item_impl
+            .items
+            .iter()
+            .any(|item| matches!(item, ImplItem::Type(assoc) if assoc.ident == name));
+
+        if !already_set {
+            item_impl.items.push(parse_quote! { type #name = #ty; });
+        }
+    }
 
     // Signal is the thing that allows us to gather implementations
     let signal = match meta.mode {
         Mode::Direct => None,
         Mode::FromMod => {
-            let interface = &ctx.interface.last_ident()?;
-            let marker = registered_module_object_marker(interface);
+            let marker = registered_module_object_marker(interface.last_ident()?);
 
             Some(quote! {
                 #[doc(hidden)]
@@ -173,7 +195,7 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         Mode::Dynamic => todo!("dyn registration"),
     };
 
-    for sig in ctx.impl_methods.inner {
+    for sig in impl_methods.inner {
         if meta.const_methods.inner.contains(&sig.ident) {
             // TODO: the following currently never fires,
             // because rustc aborts parent mod prior to macro exec
@@ -190,7 +212,7 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
 
     // TODO: sync-path trait, associated error
     let content = quote! {
-        #signal
+        #item_impl #signal
     };
 
     Ok(content)
