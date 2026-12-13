@@ -4,8 +4,8 @@ use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    Ident, ItemTrait, Path, Result, TraitItem, TraitItemFn, Type, TypeParamBound, parse_quote,
-    spanned::Spanned,
+    Ident, ItemTrait, Path, Result, TraitItem, TraitItemFn, TraitItemType, Type, TypeParamBound,
+    parse_quote, spanned::Spanned,
 };
 
 use crate::{
@@ -46,6 +46,11 @@ struct InterfaceOptions {
     tag_repr: Option<Type>,
 }
 
+pub struct AssocType {
+    pub name: Ident,
+    pub bounds: Vec<Path>,
+}
+
 // TODO: Trimmed version (ShapeForDispatch)
 struct InterfaceShape {
     name: Ident,
@@ -56,7 +61,8 @@ struct InterfaceShape {
     final_methods: Vec<TraitItemFn>,
 
     traits: Vec<Path>,
-    // TODO: assoc const, types
+    assoc_types: Vec<AssocType>,
+    // TODO: assoc const
 }
 
 impl InterfaceShape {
@@ -79,21 +85,33 @@ impl InterfaceShape {
             methods: Vec::new(),
             final_methods: Vec::new(),
             traits,
+            assoc_types: Vec::new(),
         };
 
         input.vis = parse_quote!(pub);
         input.ident = format_ident!("Interface");
+
+        // Associated types are collected first so that method signatures can
+        // bind `Self::Assoc` to the ancillary product type regardless of item order.
+        for item in &input.items {
+            if let TraitItem::Type(assoc) = item {
+                this.register_assoc_type(assoc)?;
+            }
+        }
+
+        let assoc_names: Vec<Ident> = this.assoc_types.iter().map(|x| x.name.clone()).collect();
 
         let mut mask = Vec::new();
 
         for item in input.items.iter_mut() {
             match item {
                 TraitItem::Fn(f) => {
-                    let method = this.register_method(f)?;
+                    let method = this.register_method(f, &assoc_names)?;
                     mask.push(method.requires_dispatch())
                 }
+                // Associated types stay in the trait so impls can define them.
+                TraitItem::Type(_) => mask.push(true),
                 TraitItem::Const(x) => bail!(x => "Constant property support is TBD"),
-                TraitItem::Type(x) => bail!(x => "Associated type support is TBD"),
                 TraitItem::Macro(x) => bail!(x => "Cannot define part of an interface via macros"),
                 x => bail!(x => "This syntax is not supported inside interfaces"),
             }
@@ -105,8 +123,38 @@ impl InterfaceShape {
         Ok(this)
     }
 
-    fn register_method(&mut self, input: &mut TraitItemFn) -> Result<&Method> {
-        let method = Method::from_trait(input)?;
+    fn register_assoc_type(&mut self, assoc: &TraitItemType) -> Result<()> {
+        if matches!(self.dispatch_target.mode(), Mode::Dynamic) {
+            bail!(assoc => "Associated types are not supported with dynamic dispatch");
+        }
+        ensure_empty_tokens!(assoc.generics.params, "Generic associated types are TBD");
+        if assoc.generics.where_clause.is_some() {
+            bail!(assoc => "Where clauses on associated types are TBD");
+        }
+        if let Some((_, default)) = &assoc.default {
+            bail!(default => "Defaults on associated types are TBD");
+        }
+
+        // Bounds become derives on the product type, just like supertraits do
+        // for `Object`.
+        let bounds = assoc
+            .bounds
+            .iter()
+            .map(|x| match x {
+                TypeParamBound::Trait(bound) => Ok(bound.path.clone()),
+                other => bail!(other => "Unsupported bound on associated types"),
+            })
+            .collect::<Result<_>>()?;
+
+        self.assoc_types.push(AssocType {
+            name: assoc.ident.clone(),
+            bounds,
+        });
+        Ok(())
+    }
+
+    fn register_method(&mut self, input: &mut TraitItemFn, assoc_names: &[Ident]) -> Result<&Method> {
+        let method = Method::from_trait(input, assoc_names)?;
 
         if matches!(method.fn_kind, FnKind::Const) && !self.dispatch_target.supports_const() {
             bail!(
@@ -154,6 +202,7 @@ impl InterfaceShape {
             methods,
             final_methods,
             traits,
+            assoc_types,
         } = self;
 
         let tag_repr = options
@@ -166,7 +215,7 @@ impl InterfaceShape {
             .transpose()?;
 
         let DispatchCode { codegen } =
-            dispatch::dispatch(&dispatch_target, &name, &methods, traits)?;
+            dispatch::dispatch(&dispatch_target, &name, &methods, traits, &assoc_types)?;
 
         let derive_data = derive_data();
 

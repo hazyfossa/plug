@@ -1,10 +1,10 @@
 use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{Expr, Ident, Path, Result, Token, parse_quote, punctuated::Punctuated};
+use quote::{format_ident, quote};
+use syn::{Expr, Ident, Path, Result, Type, parse_quote};
 
 use crate::{
     amyhow,
-    interface::{Mode, implement::registered_module_object_marker},
+    interface::{AssocType, Mode, implement::registered_module_object_marker},
     method::{CallTarget, Method, MethodKind},
     parse::PathExt,
 };
@@ -25,18 +25,38 @@ impl ImplRef {
     }
 }
 
-fn branch(method: &Method, impl_: &ImplRef, obj: &Expr) -> TokenStream {
+// Unwrap each associated-type argument from the product enum down to the
+// dispatched impl's own variant, so the impl only ever sees its concrete type.
+fn assoc_extractions(method: &Method, variant: &Ident, single_impl: bool) -> TokenStream {
+    let lets = method.assoc_args().map(|(ident, assoc)| {
+        if single_impl {
+            // With one impl the product has a single variant: the pattern is
+            // irrefutable, so a plain let avoids an unreachable else branch.
+            quote! { let #assoc::#variant(#ident) = #ident; }
+        } else {
+            quote! {
+                let #assoc::#variant(#ident) = #ident else {
+                    panic!("Associated type variant does not match the dispatch target")
+                };
+            }
+        }
+    });
+    quote! { #(#lets)* }
+}
+
+fn branch(method: &Method, impl_: &ImplRef, obj: &Expr, single_impl: bool) -> TokenStream {
     let ImplRef { path, variant } = impl_;
+    let extractions = assoc_extractions(method, variant, single_impl);
 
     match method.kind() {
         MethodKind::Stateful => {
             let call = method.call(CallTarget::Impl, obj);
-            quote! { Self::#variant(obj) => #call }
+            quote! { Self::#variant(obj) => { #extractions #call } }
         }
         MethodKind::Associated => {
             let tag = impl_.tag();
             let call = method.call(CallTarget::Impl, &parse_quote!(#path));
-            quote! { #tag => #call }
+            quote! { #tag => { #extractions #call } }
         }
     }
 }
@@ -48,7 +68,10 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
     };
 
     let obj = parse_quote!(obj);
-    let branches = impls.iter().map(|impl_| branch(method, impl_, &obj));
+    let single_impl = impls.len() == 1;
+    let branches = impls
+        .iter()
+        .map(|impl_| branch(method, impl_, &obj, single_impl));
 
     let sig = method.signature(CallTarget::Interface);
     quote! { pub #sig {
@@ -65,9 +88,36 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
     }}
 }
 
-fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method], traits: Vec<Path>) -> DispatchCode {
-    let paths: Vec<_> = impls.iter().map(|x| &x.path).collect();
-    let variants: Vec<_> = impls.iter().map(|x| &x.variant).collect();
+// A product type holds one variant per impl. `Object` and every associated
+// type share this shape, differing only in the per-impl field type.
+fn product_type(name: &Ident, derives: &[Path], fields: &[(Ident, Type)]) -> TokenStream {
+    let variants: Vec<_> = fields.iter().map(|(variant, _)| variant).collect();
+    let types: Vec<_> = fields.iter().map(|(_, ty)| ty).collect();
+
+    let maybe_derive = (!derives.is_empty()).then(|| quote! { #[derive(#(#derives),*)] });
+
+    quote! {
+        #maybe_derive
+        pub enum #name {
+            #(#variants(#types),)*
+        }
+
+        #(
+            impl From<#types> for #name {
+                fn from(value: #types) -> Self {
+                    Self::#variants(value)
+                }
+            }
+        )*
+    }
+}
+
+fn dispatch_all_methods(
+    impls: &[ImplRef],
+    methods: &[Method],
+    traits: Vec<Path>,
+    assoc_types: &[AssocType],
+) -> DispatchCode {
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
 
     // Product: (Methods x Impls)
@@ -76,27 +126,36 @@ fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method], traits: Vec<Path>
         .filter(|m| m.requires_dispatch())
         .map(|m| dispatch_one_method(impls, m));
 
-    let derives: Punctuated<Path, Token![,]> = traits.into_iter().collect();
+    let object_fields: Vec<(Ident, Type)> = impls
+        .iter()
+        .map(|impl_| {
+            let path = &impl_.path;
+            (impl_.variant.clone(), parse_quote!(#path))
+        })
+        .collect();
+    let object = product_type(&format_ident!("Object"), &traits, &object_fields);
+
+    let assoc_products = assoc_types.iter().map(|assoc| {
+        let name = &assoc.name;
+        let fields: Vec<(Ident, Type)> = impls
+            .iter()
+            .map(|impl_| {
+                let path = &impl_.path;
+                (impl_.variant.clone(), parse_quote!(<#path as Interface>::#name))
+            })
+            .collect();
+        product_type(name, &assoc.bounds, &fields)
+    });
 
     let codegen = quote! {
         pub const ALL: &[Tag] = &[#(#tags,)*];
 
-        #[derive( #derives )]
-        pub enum Object { #(
-            #variants(#paths),
-        )*}
+        #object
+        #(#assoc_products)*
 
         impl Object {
             #(#dispatched_methods)*
         }
-
-        #(
-            impl From<#paths> for Object {
-                fn from(value: #paths) -> Self {
-                    Self::#variants(value)
-                }
-            }
-        )*
     };
 
     DispatchCode { codegen }
@@ -134,10 +193,43 @@ pub fn dispatch(
     name: &Ident,
     methods: &[Method],
     traits: Vec<Path>,
+    assoc_types: &[AssocType],
 ) -> Result<DispatchCode> {
     // TODO: consider making "dyn" the default, switch to static when first impl seen
     // Pros: no annoying error on first write
     // Cons: goes against "make perf cost explicit"
     let impls = resolve_impls(target, name)?;
-    Ok(dispatch_all_methods(&impls, methods, traits))
+    Ok(dispatch_all_methods(&impls, methods, traits, assoc_types))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::TraitItemFn;
+
+    fn method_with_assoc_arg() -> Method {
+        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let mut item: TraitItemFn = parse_quote! { fn apply(&self, cfg: Self::Config); };
+        Method::from_trait(&mut item, &assoc).unwrap()
+    }
+
+    #[test]
+    fn single_impl_unwraps_with_plain_let() {
+        let method = method_with_assoc_arg();
+        let variant = Ident::new("TestImpl", proc_macro2::Span::call_site());
+
+        let tokens = assoc_extractions(&method, &variant, true).to_string();
+        assert!(tokens.contains("let Config :: TestImpl (cfg) = cfg"));
+        assert!(!tokens.contains("else"));
+    }
+
+    #[test]
+    fn multi_impl_unwraps_with_let_else() {
+        let method = method_with_assoc_arg();
+        let variant = Ident::new("TestImpl", proc_macro2::Span::call_site());
+
+        let tokens = assoc_extractions(&method, &variant, false).to_string();
+        assert!(tokens.contains("let Config :: TestImpl (cfg) = cfg else"));
+        assert!(tokens.contains("panic"));
+    }
 }

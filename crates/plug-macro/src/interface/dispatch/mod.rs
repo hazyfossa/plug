@@ -4,7 +4,11 @@ use syn::{
     parse::{Parse, ParseStream},
 };
 
-use crate::{interface::Mode, method::Method, parse::Many};
+use crate::{
+    interface::{AssocType, Mode},
+    method::Method,
+    parse::Many,
+};
 
 pub mod direct;
 pub mod dynamic;
@@ -12,6 +16,7 @@ pub mod dynamic;
 // `codegen` should provide the following Items:
 // `ALL` - array of all located tags
 // `Object` - a product type of all `Object`s
+// one product type per associated type of the interface
 pub struct DispatchCode {
     pub codegen: TokenStream,
 }
@@ -66,9 +71,10 @@ pub fn dispatch(
     name: &Ident,
     methods: &[Method],
     traits: Vec<Path>,
+    assoc_types: &[AssocType],
 ) -> Result<DispatchCode> {
     match target.mode {
         Mode::Dynamic => dynamic::dispatch(),
-        _ => direct::dispatch(target, name, methods, traits),
+        _ => direct::dispatch(target, name, methods, traits, assoc_types),
     }
 }
