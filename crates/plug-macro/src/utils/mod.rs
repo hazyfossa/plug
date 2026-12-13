@@ -1,9 +1,6 @@
 pub mod meta_passing;
 pub mod parse;
 
-use proc_macro2::TokenStream;
-use quote::quote;
-
 macro_rules! amyhow {
     (@span $tokens:expr) => { $tokens.span() };
     (@span) => { proc_macro2::Span::call_site() };
@@ -43,16 +40,6 @@ pub fn retain_by_mask<T>(mask: &[bool], values: &mut Vec<T>) {
 }
 
 pub const SERDE_PATH: &str = "::plug::__codegen::serde";
-
-pub fn derive_data() -> TokenStream {
-    quote! {
-        #[derive(
-            ::plug::__codegen::serde::Serialize,
-            ::plug::__codegen::serde::Deserialize
-        )]
-        #[serde(crate = #SERDE_PATH)]
-    }
-}
 
 macro_rules! TokenDef {
     ($($tt:tt)*) => {

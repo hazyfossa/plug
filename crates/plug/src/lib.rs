@@ -1,7 +1,7 @@
 #![allow(async_fn_in_trait)]
 use serde::{Deserialize, Serialize};
 
-pub use plug_macro::plug;
+pub use plug_macro::{Data, plug};
 
 pub mod future;
 pub mod remote;

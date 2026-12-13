@@ -9,7 +9,11 @@
 // hint when toplevel macro is placed on `fn`
 
 use proc_macro::TokenStream;
-use syn::{Attribute, ItemImpl, ItemTrait, Result, Token, Visibility, parse::Parse};
+use quote::quote;
+use syn::{
+    Attribute, DeriveInput, ItemImpl, ItemTrait, Result, Token, Visibility, parse::Parse,
+    parse_quote,
+};
 
 mod interface;
 mod method;
@@ -31,6 +35,30 @@ pub fn plug(attrs: TokenStream, input: TokenStream) -> TokenStream {
 pub fn __import_advance(input: TokenStream) -> TokenStream {
     let chain = syn::parse_macro_input!(input as meta_passing::ImportChain);
     expand(meta_passing::import_advance(chain))
+}
+
+#[proc_macro_derive(Data, attributes(serde))]
+pub fn data(input: TokenStream) -> TokenStream {
+    let mut item = syn::parse_macro_input!(input as DeriveInput);
+    item.attrs
+        .push(parse_quote!(#[::plug::__codegen::plug_macro::__annihilate]));
+
+    let serde_path = SERDE_PATH;
+    quote! {
+        #[derive(
+            ::plug::__codegen::serde::Serialize,
+            ::plug::__codegen::serde::Deserialize
+        )]
+        #[serde(crate = #serde_path)]
+        #item
+    }
+    .into()
+}
+
+#[doc(hidden)]
+#[proc_macro_attribute]
+pub fn __annihilate(_: TokenStream, _: TokenStream) -> TokenStream {
+    TokenStream::new()
 }
 
 fn expand(result: Result<proc_macro2::TokenStream>) -> TokenStream {

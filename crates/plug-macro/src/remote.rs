@@ -2,10 +2,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Ident, Result};
 
-use crate::{
-    derive_data,
-    method::{CallTarget, Method},
-};
+use crate::method::{CallTarget, Method};
 
 fn request(methods: &[Method]) -> TokenStream {
     let variants = methods.iter().map(|method| {
@@ -14,10 +11,8 @@ fn request(methods: &[Method]) -> TokenStream {
         quote! { #name { #arguments } }
     });
 
-    let derive_data = derive_data();
-
     quote! {
-        #derive_data
+        #[derive(::plug::Data)]
         pub enum Request { #(#variants),* }
     }
 }
@@ -35,10 +30,8 @@ fn response(methods: &[Method]) -> TokenStream {
         quote! { #name( #ret ) }
     });
 
-    let derive_data = derive_data();
-
     quote! {
-        #derive_data
+        #[derive(::plug::Data)]
         pub enum Response { #(#variants),* }
     }
 }

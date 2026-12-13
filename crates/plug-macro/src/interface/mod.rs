@@ -9,7 +9,7 @@ use syn::{
 };
 
 use crate::{
-    bail, derive_data, ensure_empty_tokens,
+    bail, ensure_empty_tokens,
     meta_passing::export,
     method::{FnKind, Method},
     parse::{Bracketed, Many, parse, parse_attrs},
@@ -232,14 +232,11 @@ impl InterfaceShape {
         let DispatchCode { codegen } =
             dispatch::dispatch(&dispatch_target, &name, &methods, traits, &assoc_types)?;
 
-        let derive_data = derive_data();
-
         let content = quote! {
             #codegen // ALL, Object
             #maybe_remote
 
-            #derive_data // TODO: custom derive
-            #[derive(PartialEq, Clone, Copy)]
+            #[derive(::plug::Data, PartialEq, Clone, Copy)]
             pub struct Tag(#tag_repr);
 
             impl Tag {
