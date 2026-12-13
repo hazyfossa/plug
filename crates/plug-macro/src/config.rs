@@ -31,7 +31,7 @@ impl StateMatcher {
     }
 }
 
-pub fn struct_to_object(attrs: TokenStream, input: ItemStruct) -> Result<TokenStream> {
+pub fn derive_config(attrs: TokenStream, input: ItemStruct) -> Result<TokenStream> {
     let tag: Option<Literal> = syn::parse2(attrs)?; // TODO-ref: non-string inherent tags
 
     let tag = tag
@@ -73,19 +73,6 @@ pub fn struct_to_object(attrs: TokenStream, input: ItemStruct) -> Result<TokenSt
         // (combined with self-ref allows borrow from Config)
         pub struct #name {
             #(#state,)*
-        }
-
-        // TODO: are non-string inherent tags required?
-        //
-        // if yes, we will need to export raw tokens from object
-        // which is another compile-time cost to import
-        //
-        // alternatively, we might do the trick that serde does with "default"
-        // and require passing a "tag-defining function"
-        impl #name {
-            pub(crate) const fn inherent_tag() -> &'static str {
-                #tag
-            }
         }
 
         impl ::plug::Object for #name {

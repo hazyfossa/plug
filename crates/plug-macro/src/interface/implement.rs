@@ -130,7 +130,7 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
 
     let tag = (!tag.is_empty())
         .then_some(tag)
-        .unwrap_or(quote! { #object::inherent_tag() });
+        .unwrap_or(object.require_ident()?.to_string().to_token_stream());
 
     let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
 

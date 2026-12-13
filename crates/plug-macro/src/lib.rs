@@ -7,11 +7,11 @@
 // [ ] resolve `cfg` attrs
 
 use proc_macro::TokenStream;
-use syn::{Attribute, ItemImpl, ItemStruct, ItemTrait, Result, Token, Visibility, parse::Parse};
+use syn::{Attribute, ItemImpl, ItemTrait, Result, Token, Visibility, parse::Parse};
 
+// mod config;
 mod interface;
 mod method;
-mod object;
 mod remote;
 
 mod utils;
@@ -40,7 +40,6 @@ fn expand(result: Result<proc_macro2::TokenStream>) -> TokenStream {
 }
 
 enum Code {
-    Struct(ItemStruct),
     Trait(ItemTrait),
     Impl(ItemImpl),
 }
@@ -57,8 +56,6 @@ impl Parse for Code {
             input.parse().map(Self::Trait)
         } else if target.peek(Token![impl]) {
             input.parse().map(Self::Impl)
-        } else if target.peek(Token![struct]) {
-            input.parse().map(Self::Struct)
         } else {
             Err(target.error())
         }
@@ -69,6 +66,5 @@ fn plug_impl(attrs: proc_macro2::TokenStream, input: Code) -> Result<proc_macro2
     match input {
         Code::Trait(x) => interface::trait_to_interface(syn::parse2(attrs)?, x),
         Code::Impl(x) => interface::register_impl(syn::parse2(attrs)?, x),
-        Code::Struct(x) => object::struct_to_object(syn::parse2(attrs)?, x),
     }
 }

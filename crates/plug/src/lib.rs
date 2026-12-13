@@ -13,7 +13,6 @@ pub trait Data: for<'a> BorrowedData<'a> + 'static {}
 impl<T: for<'a> BorrowedData<'a> + 'static> Data for T {}
 
 pub trait InterfaceDescriptor {
-    // type Error;
     type Config;
     type Object;
     type Tag: BorrowedData<'static> + PartialEq + Copy;

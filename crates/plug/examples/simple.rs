@@ -4,15 +4,14 @@ use plug::plug;
 trait Test {
     fn constructor() -> Self;
     async fn foo(&self) -> bool;
-    const fn bar(&self) -> u8;
+    const fn bar(&self) -> usize;
 }
 
 mod implement {
     use super::Test;
     use plug::plug;
 
-    #[plug]
-    struct TestImpl {
+    pub struct TestImpl {
         a: String,
         b: String,
     }
@@ -20,16 +19,20 @@ mod implement {
     #[plug]
     impl Test::Interface for TestImpl {
         fn constructor() -> Test::Object {
-            Self {}.into()
+            Self {
+                a: String::new(),
+                b: String::new(),
+            }
+            .into()
         }
 
         async fn foo(&self) -> bool {
-            true
+            self.a == "foo"
         }
 
         #[plug(const)]
-        fn bar(&self) -> u8 {
-            0
+        fn bar(&self) -> usize {
+            self.b.len()
         }
     }
 }
