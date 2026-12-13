@@ -1,38 +1,44 @@
 use plug::plug;
 
-#[plug(implement::TestImpl)]
+#[plug(implement::Impl)]
 trait Test {
-    fn constructor() -> Self;
+    type Config;
+
+    fn constructor(config: Self::Config) -> Self;
     async fn foo(&self) -> bool;
-    const fn bar(&self) -> usize;
+    const fn bar(&self) -> &String;
 }
 
 mod implement {
     use super::Test;
     use plug::plug;
 
-    pub struct TestImpl {
-        a: String,
-        b: String,
+    pub struct Config {
+        pub foo: usize,
+    }
+
+    pub struct Impl {
+        bar: String,
     }
 
     #[plug]
-    impl Test::Interface for TestImpl {
-        fn constructor() -> Test::Object {
+    impl Test::Interface for Impl {
+        type Config = Config;
+
+        fn constructor(config: Self::Config) -> Test::Object {
             Self {
-                a: String::new(),
-                b: String::new(),
+                bar: config.foo.to_string(),
             }
             .into()
         }
 
         async fn foo(&self) -> bool {
-            self.a == "foo"
+            self.bar == "1"
         }
 
         #[plug(const)]
-        fn bar(&self) -> usize {
-            self.b.len()
+        fn bar(&self) -> &String {
+            &self.bar
         }
     }
 }
@@ -41,8 +47,9 @@ mod implement {
 async fn do_something() {
     let user_input = "TestImpl";
     let tag = Test::Tag::parse(user_input).expect("Provided invalid tag");
+    let config = implement::Config { foo: 2 }.into();
 
-    let x = Test::Object::constructor(tag);
+    let x = Test::Object::constructor(tag, config);
 
     let a = x.bar();
     let b = x.foo().await;

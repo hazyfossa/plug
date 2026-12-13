@@ -1,9 +1,12 @@
 // TODOs:
-// [ ] dyn path
-// [ ] storage model (blocked on paradigm)
-// [ ] (try to) rewrite attr parsing
-// [ ] tag runtime parsing
-// [ ] resolve `cfg` attrs
+// dyn path
+// storage model (blocked on paradigm)
+// (try to) rewrite attr parsing
+// tag runtime parsing
+// resolve `cfg` attrs
+// token wormhole for assoc type defaults
+// #[plug(manual)] trait bounds
+// hint when toplevel macro is placed on `fn`
 
 use proc_macro::TokenStream;
 use syn::{Attribute, ItemImpl, ItemTrait, Result, Token, Visibility, parse::Parse};

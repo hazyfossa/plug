@@ -210,7 +210,6 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         };
     }
 
-    // TODO: sync-path trait, associated error
     let content = quote! {
         #item_impl #signal
     };

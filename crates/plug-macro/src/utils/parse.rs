@@ -11,8 +11,6 @@ use syn::{
 
 use crate::{TokenDef, bail};
 
-// TODO: newtype-less parsing via macro_rules
-
 // Many
 
 pub struct Many<T, C = Vec<T>> {
@@ -29,16 +27,10 @@ impl<T, C> From<C> for Many<T, C> {
     }
 }
 
-impl<T, C: FromIterator<T>> FromIterator<T> for Many<T, C> {
-    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        let collection = iter.into_iter().collect::<C>();
-        Self::from(collection)
-    }
-}
-
 impl<T: Parse, C: FromIterator<T>> Parse for Many<T, C> {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        Punctuated::<T, Token![,]>::parse_terminated(input).map(|x| x.into_iter().collect())
+        Punctuated::<T, Token![,]>::parse_terminated(input)
+            .map(|x| Self::from(x.into_iter().collect::<C>()))
     }
 }
 
