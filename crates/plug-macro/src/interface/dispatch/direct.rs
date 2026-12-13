@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Expr, Ident, Path, Result, parse_quote};
+use syn::{Expr, Ident, Path, Result, Token, parse_quote, punctuated::Punctuated};
 
 use crate::{
     amyhow,
@@ -65,7 +65,7 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
     }}
 }
 
-fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method]) -> DispatchCode {
+fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method], traits: Vec<Path>) -> DispatchCode {
     let paths: Vec<_> = impls.iter().map(|x| &x.path).collect();
     let variants: Vec<_> = impls.iter().map(|x| &x.variant).collect();
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
@@ -76,9 +76,12 @@ fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method]) -> DispatchCode {
         .filter(|m| m.requires_dispatch())
         .map(|m| dispatch_one_method(impls, m));
 
+    let derives: Punctuated<Path, Token![,]> = traits.into_iter().collect();
+
     let codegen = quote! {
         pub const ALL: &[Tag] = &[#(#tags,)*];
 
+        #[derive( #derives )]
         pub enum Object { #(
             #variants(#paths),
         )*}
@@ -126,10 +129,15 @@ fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> 
         .collect()
 }
 
-pub fn dispatch(target: &DispatchTarget, name: &Ident, methods: &[Method]) -> Result<DispatchCode> {
+pub fn dispatch(
+    target: &DispatchTarget,
+    name: &Ident,
+    methods: &[Method],
+    traits: Vec<Path>,
+) -> Result<DispatchCode> {
     // TODO: consider making "dyn" the default, switch to static when first impl seen
     // Pros: no annoying error on first write
     // Cons: goes against "make perf cost explicit"
     let impls = resolve_impls(target, name)?;
-    Ok(dispatch_all_methods(&impls, methods))
+    Ok(dispatch_all_methods(&impls, methods, traits))
 }

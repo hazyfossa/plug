@@ -61,9 +61,14 @@ impl Parse for DispatchTarget {
     }
 }
 
-pub fn dispatch(target: &DispatchTarget, name: &Ident, methods: &[Method]) -> Result<DispatchCode> {
+pub fn dispatch(
+    target: &DispatchTarget,
+    name: &Ident,
+    methods: &[Method],
+    traits: Vec<Path>,
+) -> Result<DispatchCode> {
     match target.mode {
         Mode::Dynamic => dynamic::dispatch(),
-        _ => direct::dispatch(target, name, methods),
+        _ => direct::dispatch(target, name, methods, traits),
     }
 }

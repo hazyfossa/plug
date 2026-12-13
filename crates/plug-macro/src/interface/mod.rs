@@ -3,7 +3,10 @@ use std::collections::BTreeSet;
 use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Ident, ItemTrait, Result, TraitItem, TraitItemFn, Type, parse_quote, spanned::Spanned};
+use syn::{
+    Ident, ItemTrait, Path, Result, TraitItem, TraitItemFn, Type, TypeParamBound, parse_quote,
+    spanned::Spanned,
+};
 
 use crate::{
     bail, derive_data, ensure_empty_tokens,
@@ -51,24 +54,32 @@ struct InterfaceShape {
 
     methods: Vec<Method>,
     final_methods: Vec<TraitItemFn>,
+
+    traits: Vec<Path>,
     // TODO: assoc const, types
 }
 
 impl InterfaceShape {
-    fn new(name: Ident, options: InterfaceOptions, dispatch_target: DispatchTarget) -> Self {
-        Self {
-            name,
+    fn parse(input: &mut ItemTrait, dispatch_target: DispatchTarget) -> Result<Self> {
+        let options = parse_attrs(&mut input.attrs)?;
+
+        let traits = input
+            .supertraits
+            .iter()
+            .map(|x| match x {
+                TypeParamBound::Trait(bound) => Ok(bound.path.clone()),
+                other => bail!(other => "Unsupported in interfaces"),
+            })
+            .collect::<Result<_>>()?;
+
+        let mut this = Self {
+            name: input.ident.clone(),
             options,
             dispatch_target,
             methods: Vec::new(),
             final_methods: Vec::new(),
-        }
-    }
-
-    fn parse(input: &mut ItemTrait, dispatch_target: DispatchTarget) -> Result<Self> {
-        let options = parse_attrs(&mut input.attrs)?;
-
-        let mut this = Self::new(input.ident.clone(), options, dispatch_target);
+            traits,
+        };
 
         input.vis = parse_quote!(pub);
         input.ident = format_ident!("Interface");
@@ -142,6 +153,7 @@ impl InterfaceShape {
             dispatch_target,
             methods,
             final_methods,
+            traits,
         } = self;
 
         let tag_repr = options
@@ -153,7 +165,8 @@ impl InterfaceShape {
             .then(|| remote_codegen(&methods, format_ident!("remote"), format_ident!("Object")))
             .transpose()?;
 
-        let DispatchCode { codegen } = dispatch::dispatch(&dispatch_target, &name, &methods)?;
+        let DispatchCode { codegen } =
+            dispatch::dispatch(&dispatch_target, &name, &methods, traits)?;
 
         let derive_data = derive_data();
 
@@ -199,7 +212,6 @@ impl InterfaceShape {
 
 pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Result<TokenStream> {
     ensure_empty_tokens!(trait_.generics.params, "Generic interfaces are TBD");
-    ensure_empty_tokens!(trait_.supertraits, "Nested interfaces are TBD");
 
     let vis = trait_.vis.clone();
 
