@@ -1,6 +1,5 @@
 // TODOs:
 // [ ] dyn path
-// [ ] loading interfaces from config
 // [ ] storage model (blocked on paradigm)
 // [ ] (try to) rewrite attr parsing
 // [ ] tag runtime parsing
@@ -9,7 +8,6 @@
 use proc_macro::TokenStream;
 use syn::{Attribute, ItemImpl, ItemTrait, Result, Token, Visibility, parse::Parse};
 
-// mod config;
 mod interface;
 mod method;
 mod remote;

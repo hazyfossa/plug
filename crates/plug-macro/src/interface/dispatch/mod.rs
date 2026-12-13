@@ -11,7 +11,6 @@ pub mod dynamic;
 
 // `codegen` should provide the following Items:
 // `ALL` - array of all located tags
-// `Config` - a sum type of all `Object::Config`s
 // `Object` - a product type of all `Object`s
 pub struct DispatchCode {
     pub codegen: TokenStream,

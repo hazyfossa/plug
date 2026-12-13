@@ -158,7 +158,7 @@ impl InterfaceShape {
         let derive_data = derive_data();
 
         let content = quote! {
-            #codegen // ALL, Config, Object
+            #codegen // ALL, Object
             #maybe_remote
 
             #derive_data // TODO: custom derive
@@ -183,7 +183,6 @@ impl InterfaceShape {
             pub struct Descriptor;
 
             impl ::plug::InterfaceDescriptor for Descriptor {
-                type Config = Config;
                 type Object = Object;
                 type Tag = Tag;
                 const ALL: &[Self::Tag] = ALL;

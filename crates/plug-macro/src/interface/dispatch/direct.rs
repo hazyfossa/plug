@@ -3,7 +3,7 @@ use quote::quote;
 use syn::{Expr, Ident, Path, Result, parse_quote};
 
 use crate::{
-    amyhow, derive_data,
+    amyhow,
     interface::{Mode, implement::registered_module_object_marker},
     method::{CallTarget, Method, MethodKind},
     parse::PathExt,
@@ -76,15 +76,8 @@ fn dispatch_all_methods(impls: &[ImplRef], methods: &[Method]) -> DispatchCode {
         .filter(|m| m.requires_dispatch())
         .map(|m| dispatch_one_method(impls, m));
 
-    let derive_data = derive_data();
-
     let codegen = quote! {
         pub const ALL: &[Tag] = &[#(#tags,)*];
-
-        #derive_data
-        pub struct Config {
-
-        }
 
         pub enum Object { #(
             #variants(#paths),
