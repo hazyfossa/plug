@@ -10,7 +10,7 @@ use crate::{
     interface::{InterfaceMeta, Mode},
     meta_passing::with_import,
     method::{CallTarget, FnKind, Method},
-    parse::{Many, PathExt, parse},
+    parse::{Many, PathExt, Tokens, parse},
 };
 
 pub fn const_redirect(name: &Ident) -> Ident {
@@ -62,7 +62,7 @@ impl Impl {
         Ok(())
     }
 
-    fn codegen(self, input: ItemImpl) -> Result<TokenStream> {
+    fn codegen(self, input: ItemImpl, tag: TokenStream) -> Result<TokenStream> {
         let Self {
             interface,
             object,
@@ -73,6 +73,7 @@ impl Impl {
         let ctx = Context {
             object: object.clone(),
             interface,
+            tag: tag.into(),
             item_impl: input,
             impl_methods: methods.into(),
         };
@@ -96,6 +97,7 @@ parse!(
     struct Context {
         object: Path,
         interface: Path,
+        tag: Tokens,
         item_impl: ItemImpl,
         impl_methods: Many<Signature>,
     }
@@ -134,14 +136,6 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
         .then_some(tag)
         .unwrap_or(object.require_ident()?.to_string().to_token_stream());
 
-    let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
-
-    let tagged_impl = quote! {
-        impl ::plug::Tagged<#interface::Descriptor> for #object {
-            const TAG: #tag_type = #tag_type::define(&#tag);
-        }
-    };
-
     let mut impl_ = Impl::new(interface, object);
 
     for item in &mut input.items {
@@ -150,19 +144,16 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
         }
     }
 
-    // The impl is emitted in the meta-import continuation, where interface
-    // defaults can be applied to unset associated types before emission.
-    let codegen = impl_.codegen(input)?;
-    let content = quote! {
-        #tagged_impl #codegen
-    };
-    Ok(content)
+    // The impl and its TAG const are emitted in the meta-import continuation,
+    // where interface defaults and `unsafe_assume_unique` are known.
+    impl_.codegen(input, tag)
 }
 
 fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream> {
     let Context {
         object,
         interface,
+        tag,
         mut item_impl,
         impl_methods,
     } = ctx;
@@ -210,8 +201,23 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         };
     }
 
+    // The repr stays inline in the impl; `define` is only `unsafe` when the
+    // interface asserts tag uniqueness.
+    let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
+    let repr = tag.inner;
+    let define_call = if meta.assume_unique.0 {
+        quote! { unsafe { #tag_type::define(&#repr) } }
+    } else {
+        quote! { #tag_type::define(&#repr) }
+    };
+    let tagged_impl = quote! {
+        impl ::plug::Tagged<#interface::Descriptor> for #object {
+            const TAG: #tag_type = #define_call;
+        }
+    };
+
     let content = quote! {
-        #item_impl #signal
+        #tagged_impl #item_impl #signal
     };
 
     Ok(content)

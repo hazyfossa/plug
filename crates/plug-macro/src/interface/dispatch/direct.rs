@@ -9,7 +9,7 @@ use crate::{
     parse::PathExt,
 };
 
-use super::{DispatchCode, DispatchTarget};
+use super::DispatchTarget;
 
 // Technically, this is a self-referrential struct
 struct ImplRef {
@@ -67,7 +67,7 @@ fn branch(method: &Method, impl_: &ImplRef, single_impl: bool) -> TokenStream {
 
 // The method is stateful on its determinant's carrier type (`Object`, an
 // associated product, or `Tag`), so dispatch always inspects `self`.
-fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
+fn dispatch_one_method(impls: &[ImplRef], method: &Method, assume_unique: bool) -> TokenStream {
     let single_impl = impls.len() == 1;
 
     let body = match &method.determinant {
@@ -76,7 +76,15 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
             // via Tag's pointer-equality PartialEq. Const patterns are avoided
             // deliberately: they match structurally (comparing repr contents),
             // which would reintroduce memcmp-style dispatch.
-            let mut chain = quote! { unreachable!("invalid tag") };
+            //
+            // With `unsafe_assume_unique` the caller guarantees every tag is one
+            // of the canonical allocations, so the fallthrough is impossible.
+            let fallback = if assume_unique {
+                quote! { unsafe { ::core::hint::unreachable_unchecked() } }
+            } else {
+                quote! { unreachable!("invalid tag") }
+            };
+            let mut chain = fallback;
             for impl_ in impls.iter().rev() {
                 let tag = impl_.tag();
                 let extractions = assoc_extractions(method, &impl_.variant, single_impl);
@@ -124,86 +132,6 @@ fn product_type(name: &Ident, derives: &[Path], fields: &[(Ident, Type)]) -> Tok
     }
 }
 
-fn dispatch_all_methods(
-    impls: &[ImplRef],
-    methods: &[Method],
-    traits: Vec<Path>,
-    assoc_types: &[AssocType],
-) -> DispatchCode {
-    let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
-
-    // Product: (Methods x Impls)
-    let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
-
-    let object_methods = dispatched
-        .iter()
-        .copied()
-        .filter(|m| matches!(m.determinant, Determinant::SelfValue))
-        .map(|m| dispatch_one_method(impls, m));
-
-    let tag_methods = dispatched
-        .iter()
-        .copied()
-        .filter(|m| matches!(m.determinant, Determinant::Tag))
-        .map(|m| dispatch_one_method(impls, m));
-
-    let object_fields: Vec<(Ident, Type)> = impls
-        .iter()
-        .map(|impl_| {
-            let path = &impl_.path;
-            (impl_.variant.clone(), parse_quote!(#path))
-        })
-        .collect();
-
-    let object = product_type(&format_ident!("Object"), &traits, &object_fields);
-
-    let assoc_products = assoc_types.iter().map(|assoc| {
-        let name = &assoc.name;
-        let fields: Vec<(Ident, Type)> = impls
-            .iter()
-            .map(|impl_| {
-                let path = &impl_.path;
-                (
-                    impl_.variant.clone(),
-                    parse_quote!(<#path as Interface>::#name),
-                )
-            })
-            .collect();
-        let product = product_type(name, &assoc.bounds, &fields);
-
-        let assoc_methods = dispatched
-            .iter()
-            .copied()
-            .filter(|m| matches!(&m.determinant, Determinant::Assoc { assoc: a, .. } if a == name))
-            .map(|m| dispatch_one_method(impls, m));
-
-        quote! {
-            #product
-
-            impl #name {
-                #(#assoc_methods)*
-            }
-        }
-    });
-
-    let codegen = quote! {
-        pub const ALL: &[Tag] = &[#(#tags,)*];
-
-        #object
-        #(#assoc_products)*
-
-        impl Object {
-            #(#object_methods)*
-        }
-
-        impl Tag {
-            #(#tag_methods)*
-        }
-    };
-
-    DispatchCode { codegen }
-}
-
 fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> {
     let paths = target
         .paths
@@ -237,12 +165,84 @@ pub fn dispatch(
     methods: &[Method],
     traits: Vec<Path>,
     assoc_types: &[AssocType],
-) -> Result<DispatchCode> {
+    assume_unique: bool,
+) -> Result<TokenStream> {
     // TODO: consider making "dyn" the default, switch to static when first impl seen
     // Pros: no annoying error on first write
     // Cons: goes against "make perf cost explicit"
     let impls = resolve_impls(target, name)?;
-    Ok(dispatch_all_methods(&impls, methods, traits, assoc_types))
+
+    let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
+
+    let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
+
+    let object_methods = dispatched
+        .iter()
+        .copied()
+        .filter(|m| matches!(m.determinant, Determinant::SelfValue))
+        .map(|m| dispatch_one_method(&impls, m, assume_unique));
+
+    let tag_methods = dispatched
+        .iter()
+        .copied()
+        .filter(|m| matches!(m.determinant, Determinant::Tag))
+        .map(|m| dispatch_one_method(&impls, m, assume_unique));
+
+    let object_fields: Vec<(Ident, Type)> = impls
+        .iter()
+        .map(|impl_| {
+            let path = &impl_.path;
+            (impl_.variant.clone(), parse_quote!(#path))
+        })
+        .collect();
+
+    let object = product_type(&format_ident!("Object"), &traits, &object_fields);
+
+    let assoc_products = assoc_types.iter().map(|assoc| {
+        let name = &assoc.name;
+        let fields: Vec<(Ident, Type)> = impls
+            .iter()
+            .map(|impl_| {
+                let path = &impl_.path;
+                (
+                    impl_.variant.clone(),
+                    parse_quote!(<#path as Interface>::#name),
+                )
+            })
+            .collect();
+        let product = product_type(name, &assoc.bounds, &fields);
+
+        let assoc_methods = dispatched
+            .iter()
+            .copied()
+            .filter(|m| matches!(&m.determinant, Determinant::Assoc { assoc: a, .. } if a == name))
+            .map(|m| dispatch_one_method(&impls, m, assume_unique));
+
+        quote! {
+            #product
+
+            impl #name {
+                #(#assoc_methods)*
+            }
+        }
+    });
+
+    let content = quote! {
+        pub const ALL: &[Tag] = &[#(#tags,)*];
+
+        #object
+        #(#assoc_products)*
+
+        impl Object {
+            #(#object_methods)*
+        }
+
+        impl Tag {
+            #(#tag_methods)*
+        }
+    };
+
+    Ok(content)
 }
 
 #[cfg(test)]
@@ -306,7 +306,7 @@ mod tests {
         let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
 
-        let tokens = dispatch_one_method(&[impl_ref()], &method).to_string();
+        let tokens = dispatch_one_method(&[impl_ref()], &method, false).to_string();
         assert!(tokens.contains("fn make (self)"));
         assert!(tokens.contains("match self"));
         assert!(tokens.contains("Config :: TestImpl (cfg)"));
@@ -318,7 +318,7 @@ mod tests {
         let mut item: TraitItemFn = parse_quote! { fn make(x: u8) -> Self; };
         let method = Method::from_trait(&mut item, &[]).unwrap();
 
-        let tokens = dispatch_one_method(&[impl_ref()], &method).to_string();
+        let tokens = dispatch_one_method(&[impl_ref()], &method, false).to_string();
         assert!(tokens.contains("fn make (self , x : u8)"));
         assert!(tokens.contains("if self =="));
         assert!(tokens.contains("unreachable"));
@@ -331,14 +331,30 @@ mod tests {
         let mut item: TraitItemFn = parse_quote! { fn make() -> Self; };
         let method = Method::from_trait(&mut item, &[]).unwrap();
         let impls = [
-            ImplRef { path: parse_quote!(A), variant: ident("A") },
-            ImplRef { path: parse_quote!(B), variant: ident("B") },
+            ImplRef {
+                path: parse_quote!(A),
+                variant: ident("A"),
+            },
+            ImplRef {
+                path: parse_quote!(B),
+                variant: ident("B"),
+            },
         ];
 
-        let tokens = dispatch_one_method(&impls, &method).to_string();
+        let tokens = dispatch_one_method(&impls, &method, false).to_string();
         let a = tokens.find("< A as").unwrap();
         let b = tokens.find("< B as").unwrap();
         assert!(a < b);
         assert_eq!(tokens.matches("unreachable").count(), 1);
+    }
+
+    #[test]
+    fn assume_unique_uses_unchecked_fallthrough() {
+        let mut item: TraitItemFn = parse_quote! { fn make() -> Self; };
+        let method = Method::from_trait(&mut item, &[]).unwrap();
+
+        let tokens = dispatch_one_method(&[impl_ref()], &method, true).to_string();
+        assert!(tokens.contains("unsafe { :: core :: hint :: unreachable_unchecked () }"));
+        assert!(!tokens.contains("unreachable !"));
     }
 }

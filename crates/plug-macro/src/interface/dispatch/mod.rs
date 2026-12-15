@@ -13,14 +13,6 @@ use crate::{
 pub mod direct;
 pub mod dynamic;
 
-// `codegen` should provide the following Items:
-// `ALL` - array of all located tags
-// `Object` - a product type of all `Object`s
-// one product type per associated type of the interface
-pub struct DispatchCode {
-    pub codegen: TokenStream,
-}
-
 pub struct DispatchTarget {
     mode: Mode,
     paths: Option<Vec<Path>>,
@@ -66,15 +58,20 @@ impl Parse for DispatchTarget {
     }
 }
 
+// Returned TokenStream provides the following Items:
+// `ALL` - array of all located tags
+// `Object` - a product type of all `Object`s
+// one product type per associated type of the interface
 pub fn dispatch(
     target: &DispatchTarget,
     name: &Ident,
     methods: &[Method],
     traits: Vec<Path>,
     assoc_types: &[AssocType],
-) -> Result<DispatchCode> {
+    assume_unique: bool,
+) -> Result<TokenStream> {
     match target.mode {
         Mode::Dynamic => dynamic::dispatch(),
-        _ => direct::dispatch(target, name, methods, traits, assoc_types),
+        _ => direct::dispatch(target, name, methods, traits, assoc_types, assume_unique),
     }
 }

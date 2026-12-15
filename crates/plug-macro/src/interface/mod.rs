@@ -20,7 +20,7 @@ use crate::{
 mod dispatch;
 mod implement;
 
-use dispatch::{DispatchCode, DispatchTarget};
+use dispatch::DispatchTarget;
 
 pub use implement::{const_redirect, register_impl};
 
@@ -37,6 +37,10 @@ pub enum Mode {
 struct InterfaceOptions {
     #[darling(default, rename = "remote")]
     is_remote: bool,
+
+    #[darling(default, rename = "unsafe_assume_unique")]
+    assume_unique: bool,
+
     tag_repr: Option<Type>,
 }
 
@@ -199,6 +203,7 @@ impl InterfaceShape {
 
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
+            assume_unique: AssumeUnique(self.options.assume_unique),
             assoc_defaults: Many::from(assoc_defaults).into(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
@@ -237,8 +242,16 @@ impl InterfaceShape {
             .then(|| remote_codegen(&methods, format_ident!("remote"), format_ident!("Object")))
             .transpose()?;
 
-        let DispatchCode { codegen } =
-            dispatch::dispatch(&dispatch_target, &name, &methods, traits, &assoc_types)?;
+        let codegen = dispatch::dispatch(
+            &dispatch_target,
+            &name,
+            &methods,
+            traits,
+            &assoc_types,
+            options.assume_unique,
+        )?;
+
+        let maybe_unsafe = options.assume_unique.then_some(quote! { unsafe });
 
         let content = quote! {
             #codegen // ALL, Object
@@ -260,11 +273,21 @@ impl InterfaceShape {
             impl Eq for Tag {}
 
             impl Tag {
-                pub(crate) const fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
+                pub(crate) const #maybe_unsafe fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
 
-                // TODO: parse error with exhaustive hints
-                pub fn parse(value: impl PartialEq<#tag_repr>) -> Option<Self> {
-                    ALL.iter().find(|tag| value.eq(tag.0)).copied()
+                pub fn parse(
+                    value: impl PartialEq<#tag_repr>,
+                ) -> ::core::result::Result<Self, ::plug::TagParseError<Descriptor>> {
+                    ALL.iter()
+                        .find(|tag| value.eq(tag.0))
+                        .copied()
+                        .ok_or_else(::plug::TagParseError::new)
+                }
+            }
+
+            impl ::core::fmt::Display for Tag {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Display::fmt(&*self.0, f)
                 }
             }
 
@@ -286,8 +309,8 @@ impl InterfaceShape {
                 {
                     let value: #wire_repr =
                         <#wire_repr as ::plug::__codegen::serde::Deserialize>::deserialize(deserializer)?;
-                    Tag::parse(value).ok_or_else(|| {
-                        <D::Error as ::plug::__codegen::serde::de::Error>::custom("unknown tag")
+                    Tag::parse(value).map_err(|e| {
+                        <D::Error as ::plug::__codegen::serde::de::Error>::custom(e)
                     })
                 }
             }
@@ -348,9 +371,36 @@ parse!(
     }
 );
 
+syn::custom_keyword!(unsafe_assume_unique);
+
+// Optional meta flag: parses the keyword when present, emits it only when set.
+#[derive(Clone, Copy)]
+pub struct AssumeUnique(pub bool);
+
+impl syn::parse::Parse for AssumeUnique {
+    fn parse(input: syn::parse::ParseStream) -> Result<Self> {
+        if input.peek(unsafe_assume_unique) {
+            input.parse::<unsafe_assume_unique>()?;
+            Ok(Self(true))
+        } else {
+            Ok(Self(false))
+        }
+    }
+}
+
+impl quote::ToTokens for AssumeUnique {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        if self.0 {
+            let kw = unsafe_assume_unique::default();
+            quote::ToTokens::to_tokens(&kw, tokens);
+        }
+    }
+}
+
 parse!(
     struct InterfaceMeta {
         mode: Mode,
+        assume_unique: AssumeUnique,
         // Bracketed so the greedy `Many` collections below cannot consume it.
         assoc_defaults: Bracketed<Many<AssocDefault>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
