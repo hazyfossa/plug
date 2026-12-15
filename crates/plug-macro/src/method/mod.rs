@@ -2,11 +2,11 @@ use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
-    Attribute, Expr, FnArg, Ident, ImplItemFn, Receiver, Result, ReturnType, Signature, TraitItemFn,
-    Type, parse_quote, spanned::Spanned,
+    Attribute, Expr, FnArg, Ident, ImplItemFn, Receiver, Result, ReturnType, Signature,
+    TraitItemFn, Type, parse_quote, spanned::Spanned,
 };
 
-use crate::{bail, interface::const_redirect, parse::parse_attrs};
+use crate::{bail, interface::const_redirect, is_future, parse::parse_attrs};
 
 mod args;
 mod bind;
@@ -91,7 +91,6 @@ impl Method {
         let name = sig.ident.clone();
 
         let is_const = sig.constness.is_some() || attrs.is_const;
-        // TODO: support `impl Future` syntax
         let is_async = sig.asyncness.is_some();
 
         if is_async && is_const {
@@ -123,8 +122,17 @@ impl Method {
             ReturnType::Type(_, x) => (**x).clone(),
         };
 
+        if let Type::ImplTrait(t) = ret {
+            if is_future(&t) {
+                bail!(t => "Define as `async` instead");
+            }
+
+            bail!(t => "Not supported. Consider returning an associated type.")
+        }
+
         // Provisional: only trait items resolve the determinant against the
         // interface's associated types; impl-side methods never dispatch.
+        // TODO: is this even necessary here
         let determinant = match receiver {
             Some(_) => Determinant::SelfValue,
             None => Determinant::Tag,
@@ -424,14 +432,17 @@ mod tests {
         assert!(trait_tokens.contains("cfg : Self :: Config"));
 
         let impl_sig = method.signature(CallTarget::Impl);
-        assert!(quote! { #impl_sig }.to_string().contains("cfg : Self :: Config"));
+        assert!(
+            quote! { #impl_sig }
+                .to_string()
+                .contains("cfg : Self :: Config")
+        );
     }
 
     #[test]
     fn assoc_args_are_detected() {
         let assoc = assoc_names(&["Config"]);
-        let mut item: TraitItemFn =
-            parse_quote! { fn apply(&self, cfg: Self::Config, plain: u8); };
+        let mut item: TraitItemFn = parse_quote! { fn apply(&self, cfg: Self::Config, plain: u8); };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
 
         let pairs: Vec<_> = method

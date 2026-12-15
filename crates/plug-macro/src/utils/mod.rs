@@ -47,3 +47,19 @@ macro_rules! TokenDef {
     };
 }
 pub(crate) use TokenDef;
+use syn::{TypeImplTrait, TypeParamBound};
+
+pub fn is_future(ty: &TypeImplTrait) -> bool {
+    ty.bounds
+        .iter()
+        .find(|x| match x {
+            TypeParamBound::Trait(xt) => {
+                matches!(
+                    xt.path.get_ident().map(|i| i.to_string()).as_deref(),
+                    Some("Future")
+                )
+            }
+            _ => false,
+        })
+        .is_some()
+}

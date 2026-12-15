@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use darling::FromAttributes;
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::{
     Ident, ItemTrait, Path, Result, TraitItem, TraitItemFn, TraitItemType, Type, TypeParamBound,
     parse_quote, spanned::Spanned,
@@ -50,7 +50,6 @@ pub struct AssocType {
     pub default: Option<Type>,
 }
 
-// TODO: Trimmed version (ShapeForDispatch)
 struct InterfaceShape {
     name: Ident,
     options: InterfaceOptions,
@@ -61,7 +60,6 @@ struct InterfaceShape {
 
     traits: Vec<Path>,
     assoc_types: Vec<AssocType>,
-    // TODO: assoc const
 }
 
 impl InterfaceShape {
@@ -108,10 +106,16 @@ impl InterfaceShape {
                     let method = this.register_method(f, &assoc_names)?;
                     mask.push(method.requires_dispatch())
                 }
-                // Associated types stay in the trait so impls can define them.
                 TraitItem::Type(_) => mask.push(true),
-                TraitItem::Const(x) => bail!(x => "Constant property support is TBD"),
-                TraitItem::Macro(x) => bail!(x => "Cannot define part of an interface via macros"),
+                TraitItem::Const(x) => {
+                    bail!(x => "Not supported. Consider defning a `const fn {}() -> {}` getter instead",
+                        x.ident.to_string().to_lowercase(),
+                        x.ty.clone().into_token_stream().to_string()
+                    )
+                }
+                TraitItem::Macro(x) => {
+                    bail!(x => "Cannot define a part of an interface via macros")
+                }
                 x => bail!(x => "This syntax is not supported inside interfaces"),
             }
         }
@@ -371,6 +375,7 @@ parse!(
     }
 );
 
+// TODO: custom "bool" type instead (needs to be bracketed like Many)
 syn::custom_keyword!(unsafe_assume_unique);
 
 // Optional meta flag: parses the keyword when present, emits it only when set.
@@ -401,9 +406,10 @@ parse!(
     struct InterfaceMeta {
         mode: Mode,
         assume_unique: AssumeUnique,
-        // Bracketed so the greedy `Many` collections below cannot consume it.
         assoc_defaults: Bracketed<Many<AssocDefault>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
+        // TODO: revisit this once we settle the AsyncMethod flow
+        // might need more state than an Ident
         variable_async_methods: Many<Ident, BTreeSet<Ident>>,
     }
 );

@@ -2,11 +2,11 @@
 // dyn path
 // storage model (blocked on paradigm)
 // (try to) rewrite attr parsing
-// tag runtime parsing
 // resolve `cfg` attrs
 // token wormhole for assoc type defaults
 // #[plug(manual)] trait bounds
 // hint when toplevel macro is placed on `fn`
+// getters for tags for all determinants
 
 use proc_macro::TokenStream;
 use quote::quote;
