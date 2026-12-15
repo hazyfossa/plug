@@ -5,6 +5,7 @@ trait Test {
     type Config;
 
     fn constructor(config: Self::Config) -> Self;
+    fn label() -> &'static str;
     async fn foo(&self) -> bool;
     const fn bar(&self) -> &String;
 }
@@ -32,6 +33,10 @@ mod implement {
             .into()
         }
 
+        fn label() -> &'static str {
+            "Impl"
+        }
+
         async fn foo(&self) -> bool {
             self.bar == "1"
         }
@@ -45,11 +50,14 @@ mod implement {
 
 #[allow(unused)]
 async fn do_something() {
-    let user_input = "TestImpl";
-    let tag = Test::Tag::parse(user_input).expect("Provided invalid tag");
-    let config = implement::Config { foo: 2 }.into();
+    let config: Test::Config = implement::Config { foo: 2 }.into();
 
-    let x = Test::Object::constructor(tag, config);
+    // Methods are stateful on their determinant: the associated product here
+    let x = config.constructor();
+
+    // Tag-dispatched methods live on Tag
+    let tag = Test::Tag::parse("Impl").expect("Provided invalid tag");
+    let label = tag.label();
 
     let a = x.bar();
     let b = x.foo().await;

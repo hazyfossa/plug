@@ -1,11 +1,11 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Expr, Ident, Path, Result, Type, parse_quote};
+use syn::{Ident, Path, Result, Type, parse_quote};
 
 use crate::{
     amyhow,
     interface::{AssocType, Mode, implement::registered_module_object_marker},
-    method::{CallTarget, Method, MethodKind},
+    method::{CallTarget, Determinant, Method},
     parse::PathExt,
 };
 
@@ -27,33 +27,41 @@ impl ImplRef {
 
 // Unwrap each associated-type argument from the product enum down to the
 // dispatched impl's own variant, so the impl only ever sees its concrete type.
+// The determinant argument is skipped: the dispatch match binds it directly.
 fn assoc_extractions(method: &Method, variant: &Ident, single_impl: bool) -> TokenStream {
-    let lets = method.assoc_args().map(|(ident, assoc)| {
-        if single_impl {
-            // With one impl the product has a single variant: the pattern is
-            // irrefutable, so a plain let avoids an unreachable else branch.
-            quote! { let #assoc::#variant(#ident) = #ident; }
-        } else {
-            quote! {
-                let #assoc::#variant(#ident) = #ident else {
-                    panic!("Associated type variant does not match the dispatch target")
-                };
+    let lets = method
+        .assoc_args()
+        .filter(|(arg, _)| !method.determinant.binds_arg(arg))
+        .map(|(ident, assoc)| {
+            if single_impl {
+                // With one impl the product has a single variant: the pattern is
+                // irrefutable, so a plain let avoids an unreachable else branch.
+                quote! { let #assoc::#variant(#ident) = #ident; }
+            } else {
+                quote! {
+                    let #assoc::#variant(#ident) = #ident else {
+                        panic!("Associated type variant does not match the dispatch target")
+                    };
+                }
             }
-        }
-    });
+        });
     quote! { #(#lets)* }
 }
 
-fn branch(method: &Method, impl_: &ImplRef, obj: &Expr, single_impl: bool) -> TokenStream {
+fn branch(method: &Method, impl_: &ImplRef, single_impl: bool) -> TokenStream {
     let ImplRef { path, variant } = impl_;
     let extractions = assoc_extractions(method, variant, single_impl);
 
-    match method.kind() {
-        MethodKind::Stateful => {
-            let call = method.call(CallTarget::Impl, obj);
+    match &method.determinant {
+        Determinant::SelfValue => {
+            let call = method.call(CallTarget::Impl, &parse_quote!(obj));
             quote! { Self::#variant(obj) => { #extractions #call } }
         }
-        MethodKind::Associated => {
+        Determinant::Assoc { assoc, arg } => {
+            let call = method.call(CallTarget::Impl, &parse_quote!(#path));
+            quote! { #assoc::#variant(#arg) => { #extractions #call } }
+        }
+        Determinant::Tag => {
             let tag = impl_.tag();
             let call = method.call(CallTarget::Impl, &parse_quote!(#path));
             quote! { #tag => { #extractions #call } }
@@ -61,29 +69,29 @@ fn branch(method: &Method, impl_: &ImplRef, obj: &Expr, single_impl: bool) -> To
     }
 }
 
+// The method is stateful on its determinant's carrier type (`Object`, an
+// associated product, or `Tag`), so the dispatch match always matches on `self`.
 fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
-    let determinant = match method.kind() {
-        MethodKind::Stateful => quote! { self },
-        MethodKind::Associated => quote! { tag },
-    };
-
-    let obj = parse_quote!(obj);
     let single_impl = impls.len() == 1;
-    let branches = impls
-        .iter()
-        .map(|impl_| branch(method, impl_, &obj, single_impl));
+    let branches = impls.iter().map(|impl_| branch(method, impl_, single_impl));
 
-    let sig = method.signature(CallTarget::Interface);
-    quote! { pub #sig {
-        match #determinant {
-            #(#branches,)*
-
+    // Product-enum matches cover one variant per impl and are exhaustive.
+    // Tags are an open set, so only tag dispatch needs a catch-all.
+    let fallback = matches!(method.determinant, Determinant::Tag).then(|| {
+        quote! {
             // Completely omitting this branch requires Tag::define to be unsafe
             // TODO: measure perf
-            // TODO: we can already omit this branch for stateful methods of static interfaces
             // TODO: for static traits, we can have tag_repr(enum), which the compiler can prove to be total
             // TODO: this may cause errors with const-dispatch
             _ => panic!("Caught an invalid tag. Most likely, an erroneous ::define exists somewhere."),
+        }
+    });
+
+    let sig = method.signature(CallTarget::Interface);
+    quote! { pub #sig {
+        match self {
+            #(#branches,)*
+            #fallback
         }
     }}
 }
@@ -124,9 +132,18 @@ fn dispatch_all_methods(
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
 
     // Product: (Methods x Impls)
-    let dispatched_methods = methods
+    let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
+
+    let object_methods = dispatched
         .iter()
-        .filter(|m| m.requires_dispatch())
+        .copied()
+        .filter(|m| matches!(m.determinant, Determinant::SelfValue))
+        .map(|m| dispatch_one_method(impls, m));
+
+    let tag_methods = dispatched
+        .iter()
+        .copied()
+        .filter(|m| matches!(m.determinant, Determinant::Tag))
         .map(|m| dispatch_one_method(impls, m));
 
     let object_fields: Vec<(Ident, Type)> = impls
@@ -151,7 +168,21 @@ fn dispatch_all_methods(
                 )
             })
             .collect();
-        product_type(name, &assoc.bounds, &fields)
+        let product = product_type(name, &assoc.bounds, &fields);
+
+        let assoc_methods = dispatched
+            .iter()
+            .copied()
+            .filter(|m| matches!(&m.determinant, Determinant::Assoc { assoc: a, .. } if a == name))
+            .map(|m| dispatch_one_method(impls, m));
+
+        quote! {
+            #product
+
+            impl #name {
+                #(#assoc_methods)*
+            }
+        }
     });
 
     let codegen = quote! {
@@ -161,7 +192,11 @@ fn dispatch_all_methods(
         #(#assoc_products)*
 
         impl Object {
-            #(#dispatched_methods)*
+            #(#object_methods)*
+        }
+
+        impl Tag {
+            #(#tag_methods)*
         }
     };
 
@@ -214,16 +249,27 @@ mod tests {
     use super::*;
     use syn::TraitItemFn;
 
+    fn ident(name: &str) -> Ident {
+        Ident::new(name, proc_macro2::Span::call_site())
+    }
+
     fn method_with_assoc_arg() -> Method {
-        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let assoc = [ident("Config")];
         let mut item: TraitItemFn = parse_quote! { fn apply(&self, cfg: Self::Config); };
         Method::from_trait(&mut item, &assoc).unwrap()
+    }
+
+    fn impl_ref() -> ImplRef {
+        ImplRef {
+            path: parse_quote!(TestImpl),
+            variant: ident("TestImpl"),
+        }
     }
 
     #[test]
     fn single_impl_unwraps_with_plain_let() {
         let method = method_with_assoc_arg();
-        let variant = Ident::new("TestImpl", proc_macro2::Span::call_site());
+        let variant = ident("TestImpl");
 
         let tokens = assoc_extractions(&method, &variant, true).to_string();
         assert!(tokens.contains("let Config :: TestImpl (cfg) = cfg"));
@@ -233,10 +279,47 @@ mod tests {
     #[test]
     fn multi_impl_unwraps_with_let_else() {
         let method = method_with_assoc_arg();
-        let variant = Ident::new("TestImpl", proc_macro2::Span::call_site());
+        let variant = ident("TestImpl");
 
         let tokens = assoc_extractions(&method, &variant, false).to_string();
         assert!(tokens.contains("let Config :: TestImpl (cfg) = cfg else"));
         assert!(tokens.contains("panic"));
+    }
+
+    #[test]
+    fn determinant_arg_is_bound_by_the_match() {
+        let assoc = [ident("A"), ident("B")];
+        let mut item: TraitItemFn =
+            parse_quote! { fn make(#[plug(determinant)] a: Self::A, b: Self::B); };
+        let method = Method::from_trait(&mut item, &assoc).unwrap();
+        let variant = ident("TestImpl");
+
+        let tokens = assoc_extractions(&method, &variant, false).to_string();
+        assert!(tokens.contains("let B :: TestImpl (b) = b else"));
+        assert!(!tokens.contains("let A"));
+    }
+
+    #[test]
+    fn assoc_determinant_becomes_the_receiver() {
+        let assoc = [ident("Config")];
+        let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };
+        let method = Method::from_trait(&mut item, &assoc).unwrap();
+
+        let tokens = dispatch_one_method(&[impl_ref()], &method).to_string();
+        assert!(tokens.contains("fn make (self)"));
+        assert!(tokens.contains("match self"));
+        assert!(tokens.contains("Config :: TestImpl (cfg)"));
+        assert!(!tokens.contains("_ =>"));
+    }
+
+    #[test]
+    fn tag_determinant_keeps_the_catch_all() {
+        let mut item: TraitItemFn = parse_quote! { fn make(x: u8) -> Self; };
+        let method = Method::from_trait(&mut item, &[]).unwrap();
+
+        let tokens = dispatch_one_method(&[impl_ref()], &method).to_string();
+        assert!(tokens.contains("fn make (self , x : u8)"));
+        assert!(tokens.contains("match self"));
+        assert!(tokens.contains("_ =>"));
     }
 }

@@ -1,25 +1,25 @@
 use darling::FromAttributes;
 use proc_macro2::TokenStream;
-use quote::{ToTokens, quote};
+use quote::quote;
 use syn::{
-    Attribute, Expr, FnArg, Ident, Pat, PatIdent, PatType, Receiver, Result, ReturnType, Signature,
-    TraitItemFn, Type, parse_quote,
-    spanned::Spanned,
-    visit::{Visit, visit_type},
-    visit_mut::{self, VisitMut},
+    Attribute, Expr, FnArg, Ident, ImplItemFn, Receiver, Result, ReturnType, Signature, TraitItemFn,
+    Type, parse_quote, spanned::Spanned,
 };
 
-use crate::{TokenDef, bail, interface::const_redirect, parse::parse_attrs};
+use crate::{bail, interface::const_redirect, parse::parse_attrs};
+
+mod args;
+mod bind;
+mod determinant;
+
+use args::MethodArg;
+use bind::bind_self;
+pub use determinant::Determinant;
 
 pub enum FnKind {
     Regular,
     Async { sync_path: bool },
     Const,
-}
-
-pub enum MethodKind {
-    Stateful,
-    Associated,
 }
 
 #[derive(FromAttributes)]
@@ -31,51 +31,6 @@ struct MethodAttrs {
     is_const: bool,
     #[darling(default, rename = "sync")]
     is_sync_path: bool,
-}
-
-pub struct MethodArg {
-    binding: PatIdent,
-    pub ty: Type,
-    // Some(assoc) when the argument is exactly `Self::assoc`. Such arguments
-    // keep `Self::assoc` for impls, but surface as the product type at the
-    // interface boundary and must be unwrapped to the impl's variant on dispatch.
-    assoc: Option<Ident>,
-}
-
-impl MethodArg {
-    fn from_pattern(p: &PatType) -> Result<Self> {
-        let binding = match &*p.pat {
-            Pat::Ident(x) => x.clone(),
-            other => bail!(other => "Unsupported syntax"),
-        };
-
-        Ok(Self {
-            binding,
-            ty: (*p.ty).clone(),
-            assoc: None,
-        })
-    }
-
-    pub fn ident(&self) -> &Ident {
-        &self.binding.ident
-    }
-
-    fn to_tokens_for(&self, target: CallTarget) -> TokenStream {
-        if let (CallTarget::Interface, Some(assoc)) = (target, &self.assoc) {
-            let binding = &self.binding;
-            quote! { #binding: #assoc }
-        } else {
-            self.to_token_stream()
-        }
-    }
-}
-
-impl ToTokens for MethodArg {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        self.binding.to_tokens(tokens);
-        TokenDef![:].to_tokens(tokens);
-        self.ty.to_tokens(tokens);
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -92,6 +47,7 @@ pub struct Method {
 
     pub fn_kind: FnKind,
     pub is_final: bool,
+    pub determinant: Determinant,
 }
 
 impl Method {
@@ -103,13 +59,8 @@ impl Method {
             bind_self(ret, Some(parse_quote!(Object)), assoc_types);
         }
 
-        let mut method = Self::parse(attrs, sig)?;
-
-        // Arguments keep `Self::Assoc` so each impl sees only its own concrete
-        // type; the product enum is unwrapped to the impl's variant on dispatch.
-        for arg in &mut method.args {
-            arg.assoc = assoc_arg(&arg.ty, assoc_types)?;
-        }
+        let mut method = Self::parse(attrs, sig, assoc_types)?;
+        method.determinant = Determinant::resolve(&method)?;
 
         if matches!(method.fn_kind, FnKind::Const) {
             // Const methods are not supported as trait items by rustc
@@ -125,7 +76,15 @@ impl Method {
         Ok(method)
     }
 
-    pub fn parse(attrs: &mut Vec<Attribute>, sig: &Signature) -> Result<Self> {
+    pub fn from_impl(func: &mut ImplItemFn) -> Result<Self> {
+        Self::parse(&mut func.attrs, &mut func.sig, &[])
+    }
+
+    fn parse(
+        attrs: &mut Vec<Attribute>,
+        sig: &mut Signature,
+        assoc_types: &[Ident],
+    ) -> Result<Self> {
         let attrs: MethodAttrs = parse_attrs(attrs)?;
         let is_final = attrs.is_final;
 
@@ -152,16 +111,23 @@ impl Method {
         let mut receiver = None;
         let mut args = Vec::new();
 
-        for arg in &sig.inputs {
+        for arg in &mut sig.inputs {
             match arg {
                 FnArg::Receiver(r) => receiver = Some(r.clone()),
-                FnArg::Typed(p) => args.push(MethodArg::from_pattern(p)?),
+                FnArg::Typed(p) => args.push(MethodArg::from_pattern(p, assoc_types)?),
             }
         }
 
         let ret = match &sig.output {
             ReturnType::Default => parse_quote!(()),
             ReturnType::Type(_, x) => (**x).clone(),
+        };
+
+        // Provisional: only trait items resolve the determinant against the
+        // interface's associated types; impl-side methods never dispatch.
+        let determinant = match receiver {
+            Some(_) => Determinant::SelfValue,
+            None => Determinant::Tag,
         };
 
         Ok(Self {
@@ -172,38 +138,25 @@ impl Method {
 
             fn_kind,
             is_final,
+            determinant,
         })
-    }
-
-    pub fn kind(&self) -> MethodKind {
-        match self.receiver.is_some() {
-            true => MethodKind::Stateful,
-            false => MethodKind::Associated,
-        }
     }
 
     pub fn requires_dispatch(&self) -> bool {
         !self.is_final
     }
 
-    fn requires_tag(&self, target: CallTarget) -> bool {
-        // When calling an associated method of an interface,
-        // the interface has no knowledge of what impl to use.
-        //
-        // Thus, `tag` is required as a quasi-receiver.
-        //
-        // These `receiver-like` variables are called determinants
-        // in dispatch code.
-        //
-        // TODO: also consider moving associated methods to
-        // bound methods of `Tag`. Pros: cleaner syntax with `ALL.iter()`
-        matches!(target, CallTarget::Interface) && matches!(self.kind(), MethodKind::Associated)
+    // At the interface boundary the determinant argument becomes the receiver,
+    // so it disappears from the argument list.
+    fn args_for(&self, target: CallTarget) -> impl Iterator<Item = &MethodArg> {
+        self.args.iter().filter(move |arg| {
+            matches!(target, CallTarget::Impl) || !self.determinant.binds_arg(arg.ident())
+        })
     }
 
     pub fn arguments(&self, target: CallTarget) -> TokenStream {
-        let tag = self.requires_tag(target).then_some(quote! { tag: Tag, });
-        let args = self.args.iter().map(|arg| arg.to_tokens_for(target));
-        quote! { #tag #(#args),* }
+        let args = self.args_for(target).map(|arg| arg.to_tokens_for(target));
+        quote! { #(#args),* }
     }
 
     // Arguments typed as an associated type, paired with the product enum they
@@ -211,11 +164,28 @@ impl Method {
     pub fn assoc_args(&self) -> impl Iterator<Item = (&Ident, &Ident)> {
         self.args
             .iter()
-            .filter_map(|arg| arg.assoc.as_ref().map(|assoc| (arg.ident(), assoc)))
+            .filter_map(|arg| arg.assoc().map(|assoc| (arg.ident(), assoc)))
     }
 
     pub fn inputs(&self, target: CallTarget) -> TokenStream {
-        let tag = self.requires_tag(target).then_some(quote! { tag, });
+        let args = self.args_for(target).map(|arg| arg.ident());
+        quote! { #(#args),* }
+    }
+
+    // The wire boundary keeps every argument (the determinant included, as the
+    // product type) and carries `tag` explicitly for tag-dispatched methods,
+    // since a remote caller has no local receiver to dispatch on.
+    pub fn wire_arguments(&self) -> TokenStream {
+        let tag = matches!(self.determinant, Determinant::Tag).then_some(quote! { tag: Tag, });
+        let args = self
+            .args
+            .iter()
+            .map(|arg| arg.to_tokens_for(CallTarget::Interface));
+        quote! { #tag #(#args),* }
+    }
+
+    pub fn wire_inputs(&self) -> TokenStream {
+        let tag = matches!(self.determinant, Determinant::Tag).then_some(quote! { tag, });
         let args = self.args.iter().map(|x| x.ident());
         quote! { #tag #(#args),* }
     }
@@ -232,9 +202,13 @@ impl Method {
         let name = self.call_name(target);
         let inputs = self.inputs(target);
 
-        let access = match self.kind() {
-            MethodKind::Associated => quote! { :: },
-            MethodKind::Stateful => quote! { . },
+        // Interface methods are stateful on their determinant's carrier type
+        let access = match target {
+            CallTarget::Interface => quote! { . },
+            CallTarget::Impl => match self.receiver {
+                Some(_) => quote! { . },
+                None => quote! { :: },
+            },
         };
 
         let maybe_await = matches!(self.fn_kind, FnKind::Async { .. }).then_some(quote! { .await });
@@ -243,9 +217,16 @@ impl Method {
     }
 
     pub fn call_via_self(&self, target: CallTarget) -> Expr {
-        let callee = match self.kind() {
-            MethodKind::Associated => parse_quote!(Self),
-            MethodKind::Stateful => parse_quote!(self),
+        let callee = match target {
+            CallTarget::Impl => match self.receiver {
+                Some(_) => parse_quote!(self),
+                None => parse_quote!(Self),
+            },
+            CallTarget::Interface => match &self.determinant {
+                Determinant::SelfValue => parse_quote!(self),
+                Determinant::Assoc { arg, .. } => parse_quote!(#arg),
+                Determinant::Tag => parse_quote!(tag),
+            },
         };
 
         self.call(target, &callee)
@@ -260,7 +241,14 @@ impl Method {
 
         let name = &self.name;
         // Receiver tokens carry no trailing comma of their own
-        let receiver = self.receiver.as_ref().map(|r| quote! { #r, });
+        let receiver = match target {
+            CallTarget::Impl => self.receiver.as_ref().map(|r| quote! { #r, }),
+            // Associated methods become stateful on their determinant's carrier
+            CallTarget::Interface => Some(match &self.receiver {
+                Some(r) => quote! { #r, },
+                None => quote! { self, },
+            }),
+        };
         let args = self.arguments(target);
         let ret = &self.ret;
 
@@ -268,110 +256,17 @@ impl Method {
     }
 }
 
-fn bind_self(ty: &mut Type, object: Option<Type>, assoc_types: &[Ident]) {
-    BindSelfVisitor {
-        object,
-        assoc_types,
-    }
-    .visit_type_mut(ty);
-}
-
-struct BindSelfVisitor<'a> {
-    // Bare `Self` only binds to the product `Object` in return position.
-    object: Option<Type>,
-    assoc_types: &'a [Ident],
-}
-
-fn is_self(segment: &syn::PathSegment) -> bool {
-    segment.ident == "Self" && segment.arguments.is_none()
-}
-
-impl VisitMut for BindSelfVisitor<'_> {
-    fn visit_type_mut(&mut self, ty: &mut Type) {
-        if let Type::Path(type_path) = ty
-            && type_path.qself.is_none()
-        {
-            let segments = &type_path.path.segments;
-
-            // `Self::Assoc` resolves to the ancillary product type in return
-            // position; argument position keeps it so impls see their own type.
-            if segments.len() == 2
-                && is_self(&segments[0])
-                && segments[1].arguments.is_none()
-                && self.assoc_types.contains(&segments[1].ident)
-            {
-                let name = segments[1].ident.clone();
-                *ty = parse_quote!(#name);
-                return;
-            }
-
-            if let Some(object) = &self.object
-                && segments.len() == 1
-                && is_self(&segments[0])
-            {
-                *ty = object.clone();
-                return;
-            }
-        }
-
-        // Otherwise recurse into nested types:
-        // Option<Self>, Result<Self, E>, Vec<(Self, Self)>, etc.
-        visit_mut::visit_type_mut(self, ty);
-    }
-}
-
-// Returns the associated type name when `ty` is exactly `Self::Assoc`.
-fn direct_assoc(ty: &Type, assoc_types: &[Ident]) -> Option<Ident> {
-    if let Type::Path(type_path) = ty
-        && type_path.qself.is_none()
-    {
-        let segments = &type_path.path.segments;
-        if segments.len() == 2
-            && is_self(&segments[0])
-            && segments[1].arguments.is_none()
-            && assoc_types.contains(&segments[1].ident)
-        {
-            return Some(segments[1].ident.clone());
-        }
-    }
-    None
-}
-
-fn assoc_arg(ty: &Type, assoc_types: &[Ident]) -> Result<Option<Ident>> {
-    if let Some(name) = direct_assoc(ty, assoc_types) {
-        return Ok(Some(name));
-    }
-
-    let mut finder = FindAssoc {
-        assoc_types,
-        found: false,
-    };
-    finder.visit_type(ty);
-    if finder.found {
-        bail!(ty => "Associated types nested inside argument types are TBD");
-    }
-
-    Ok(None)
-}
-
-struct FindAssoc<'a> {
-    assoc_types: &'a [Ident],
-    found: bool,
-}
-
-impl Visit<'_> for FindAssoc<'_> {
-    fn visit_type(&mut self, ty: &Type) {
-        if direct_assoc(ty, self.assoc_types).is_some() {
-            self.found = true;
-        }
-        visit_type(self, ty);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use syn::parse_quote;
+
+    fn assoc_names(names: &[&str]) -> Vec<Ident> {
+        names
+            .iter()
+            .map(|name| Ident::new(name, proc_macro2::Span::call_site()))
+            .collect()
+    }
 
     #[test]
     fn signature_separates_receiver_and_args() {
@@ -385,18 +280,92 @@ mod tests {
     }
 
     #[test]
-    fn associated_interface_methods_take_tag() {
+    fn tag_methods_become_stateful_on_tag() {
         let mut item: TraitItemFn = parse_quote! { fn make(x: u8) -> Self; };
         let method = Method::from_trait(&mut item, &[]).unwrap();
 
+        assert!(matches!(method.determinant, Determinant::Tag));
+
         let sig = method.signature(CallTarget::Interface);
         assert!(
-            matches!(&sig.inputs[0], FnArg::Typed(p) if matches!(&*p.pat, Pat::Ident(p) if p.ident == "tag"))
+            matches!(&sig.inputs[0], FnArg::Receiver(r) if matches!(r.kind, syn::ReceiverKind::Value))
         );
         assert_eq!(sig.inputs.len(), 2);
 
         let impl_sig = method.signature(CallTarget::Impl);
         assert_eq!(impl_sig.inputs.len(), 1);
+    }
+
+    #[test]
+    fn assoc_arg_becomes_the_determinant() {
+        let assoc = assoc_names(&["Config"]);
+        let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };
+        let method = Method::from_trait(&mut item, &assoc).unwrap();
+
+        assert!(
+            matches!(&method.determinant, Determinant::Assoc { assoc, arg } if assoc == "Config" && arg == "cfg")
+        );
+
+        // The determinant argument becomes the receiver
+        let sig = method.signature(CallTarget::Interface);
+        assert!(
+            matches!(&sig.inputs[0], FnArg::Receiver(r) if matches!(r.kind, syn::ReceiverKind::Value))
+        );
+        assert_eq!(sig.inputs.len(), 1);
+    }
+
+    #[test]
+    fn several_assoc_args_require_a_marked_determinant() {
+        let assoc = assoc_names(&["A", "B"]);
+        let mut item: TraitItemFn = parse_quote! { fn make(a: Self::A, b: Self::B); };
+        assert!(Method::from_trait(&mut item, &assoc).is_err());
+    }
+
+    #[test]
+    fn determinant_annotation_selects_the_arg() {
+        let assoc = assoc_names(&["A", "B"]);
+        let mut item: TraitItemFn =
+            parse_quote! { fn make(a: Self::A, #[plug(determinant)] b: Self::B); };
+        let method = Method::from_trait(&mut item, &assoc).unwrap();
+
+        assert!(
+            matches!(&method.determinant, Determinant::Assoc { assoc, arg } if assoc == "B" && arg == "b")
+        );
+
+        // The annotation is consumed, not re-emitted into the trait
+        assert!(!quote! { #item }.to_string().contains("plug"));
+    }
+
+    #[test]
+    fn determinant_on_plain_arg_is_rejected() {
+        let mut item: TraitItemFn = parse_quote! { fn make(#[plug(determinant)] x: u8); };
+        assert!(Method::from_trait(&mut item, &[]).is_err());
+    }
+
+    #[test]
+    fn double_determinant_is_rejected() {
+        let assoc = assoc_names(&["A", "B"]);
+        let mut item: TraitItemFn = parse_quote! {
+            fn make(#[plug(determinant)] a: Self::A, #[plug(determinant)] b: Self::B);
+        };
+        assert!(Method::from_trait(&mut item, &assoc).is_err());
+    }
+
+    #[test]
+    fn determinant_on_stateful_method_is_rejected() {
+        let assoc = assoc_names(&["Config"]);
+        let mut item: TraitItemFn =
+            parse_quote! { fn apply(&self, #[plug(determinant)] cfg: Self::Config); };
+        assert!(Method::from_trait(&mut item, &assoc).is_err());
+    }
+
+    #[test]
+    fn impl_side_strips_determinant_annotations() {
+        let mut func: ImplItemFn = parse_quote! {
+            fn make(#[plug(determinant)] cfg: Self::Config) -> Object { todo!() }
+        };
+        Method::from_impl(&mut func).unwrap();
+        assert!(!quote! { #func }.to_string().contains("plug"));
     }
 
     #[test]
@@ -431,7 +400,7 @@ mod tests {
 
     #[test]
     fn assoc_args_bind_to_product_at_interface() {
-        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let assoc = assoc_names(&["Config"]);
         let mut item: TraitItemFn =
             parse_quote! { fn apply(&self, cfg: Self::Config) -> Option<Self::Config>; };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
@@ -445,7 +414,7 @@ mod tests {
 
     #[test]
     fn assoc_args_stay_self_for_impls() {
-        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let assoc = assoc_names(&["Config"]);
         let mut item: TraitItemFn = parse_quote! { fn apply(&self, cfg: Self::Config); };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
 
@@ -460,7 +429,7 @@ mod tests {
 
     #[test]
     fn assoc_args_are_detected() {
-        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let assoc = assoc_names(&["Config"]);
         let mut item: TraitItemFn =
             parse_quote! { fn apply(&self, cfg: Self::Config, plain: u8); };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
@@ -474,7 +443,7 @@ mod tests {
 
     #[test]
     fn nested_assoc_arg_is_rejected() {
-        let assoc = [Ident::new("Config", proc_macro2::Span::call_site())];
+        let assoc = assoc_names(&["Config"]);
         let mut item: TraitItemFn = parse_quote! { fn apply(&self, cfg: Option<Self::Config>); };
         assert!(Method::from_trait(&mut item, &assoc).is_err());
     }

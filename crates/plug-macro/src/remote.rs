@@ -7,7 +7,7 @@ use crate::method::{CallTarget, Method};
 fn request(methods: &[Method]) -> TokenStream {
     let variants = methods.iter().map(|method| {
         let name = &method.name;
-        let arguments = method.arguments(CallTarget::Interface);
+        let arguments = method.wire_arguments();
         quote! { #name { #arguments } }
     });
 
@@ -40,8 +40,8 @@ fn client_impl(methods: &[Method]) -> TokenStream {
     let body = methods.iter().map(|method| {
         let name = &method.name;
 
-        let args = method.arguments(CallTarget::Interface);
-        let inputs = method.inputs(CallTarget::Interface);
+        let args = method.wire_arguments();
+        let inputs = method.wire_inputs();
 
         let ret = &method.ret;
 
@@ -85,7 +85,7 @@ fn client_impl(methods: &[Method]) -> TokenStream {
 fn caller_impl(methods: &[Method]) -> TokenStream {
     let body = methods.iter().map(|method| {
         let name = &method.name;
-        let inputs = method.inputs(CallTarget::Interface);
+        let inputs = method.wire_inputs();
         let call = method.call_via_self(CallTarget::Interface);
 
         quote! { Request::#name { #inputs } => {
