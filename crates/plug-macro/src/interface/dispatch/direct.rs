@@ -61,39 +61,40 @@ fn branch(method: &Method, impl_: &ImplRef, single_impl: bool) -> TokenStream {
             let call = method.call(CallTarget::Impl, &parse_quote!(#path));
             quote! { #assoc::#variant(#arg) => { #extractions #call } }
         }
-        Determinant::Tag => {
-            let tag = impl_.tag();
-            let call = method.call(CallTarget::Impl, &parse_quote!(#path));
-            quote! { #tag => { #extractions #call } }
-        }
+        Determinant::Tag => unreachable!("tag dispatch is a comparison chain, not a match"),
     }
 }
 
 // The method is stateful on its determinant's carrier type (`Object`, an
-// associated product, or `Tag`), so the dispatch match always matches on `self`.
+// associated product, or `Tag`), so dispatch always inspects `self`.
 fn dispatch_one_method(impls: &[ImplRef], method: &Method) -> TokenStream {
     let single_impl = impls.len() == 1;
-    let branches = impls.iter().map(|impl_| branch(method, impl_, single_impl));
 
-    // Product-enum matches cover one variant per impl and are exhaustive.
-    // Tags are an open set, so only tag dispatch needs a catch-all.
-    let fallback = matches!(method.determinant, Determinant::Tag).then(|| {
-        quote! {
-            // Completely omitting this branch requires Tag::define to be unsafe
-            // TODO: measure perf
-            // TODO: for static traits, we can have tag_repr(enum), which the compiler can prove to be total
-            // TODO: this may cause errors with const-dispatch
-            _ => panic!("Caught an invalid tag. Most likely, an erroneous ::define exists somewhere."),
+    let body = match &method.determinant {
+        Determinant::Tag => {
+            // Tags are thin pointers to canonical static allocations, compared
+            // via Tag's pointer-equality PartialEq. Const patterns are avoided
+            // deliberately: they match structurally (comparing repr contents),
+            // which would reintroduce memcmp-style dispatch.
+            let mut chain = quote! { unreachable!("invalid tag") };
+            for impl_ in impls.iter().rev() {
+                let tag = impl_.tag();
+                let extractions = assoc_extractions(method, &impl_.variant, single_impl);
+                let path = &impl_.path;
+                let call = method.call(CallTarget::Impl, &parse_quote!(#path));
+                chain = quote! { if self == #tag { #extractions #call } else { #chain } };
+            }
+            chain
         }
-    });
+        _ => {
+            // Product-enum matches cover one variant per impl and are exhaustive.
+            let branches = impls.iter().map(|impl_| branch(method, impl_, single_impl));
+            quote! { match self { #(#branches,)* } }
+        }
+    };
 
     let sig = method.signature(CallTarget::Interface);
-    quote! { pub #sig {
-        match self {
-            #(#branches,)*
-            #fallback
-        }
-    }}
+    quote! { pub #sig { #body } }
 }
 
 // A product type holds one variant per impl. `Object` and every associated
@@ -313,13 +314,31 @@ mod tests {
     }
 
     #[test]
-    fn tag_determinant_keeps_the_catch_all() {
+    fn tag_determinant_is_a_pointer_comparison_chain() {
         let mut item: TraitItemFn = parse_quote! { fn make(x: u8) -> Self; };
         let method = Method::from_trait(&mut item, &[]).unwrap();
 
         let tokens = dispatch_one_method(&[impl_ref()], &method).to_string();
         assert!(tokens.contains("fn make (self , x : u8)"));
-        assert!(tokens.contains("match self"));
-        assert!(tokens.contains("_ =>"));
+        assert!(tokens.contains("if self =="));
+        assert!(tokens.contains("unreachable"));
+        assert!(!tokens.contains("match self"));
+        assert!(!tokens.contains("_ =>"));
+    }
+
+    #[test]
+    fn tag_chain_preserves_impl_order() {
+        let mut item: TraitItemFn = parse_quote! { fn make() -> Self; };
+        let method = Method::from_trait(&mut item, &[]).unwrap();
+        let impls = [
+            ImplRef { path: parse_quote!(A), variant: ident("A") },
+            ImplRef { path: parse_quote!(B), variant: ident("B") },
+        ];
+
+        let tokens = dispatch_one_method(&impls, &method).to_string();
+        let a = tokens.find("< A as").unwrap();
+        let b = tokens.find("< B as").unwrap();
+        assert!(a < b);
+        assert_eq!(tokens.matches("unreachable").count(), 1);
     }
 }

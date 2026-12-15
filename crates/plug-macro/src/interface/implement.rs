@@ -138,7 +138,7 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
 
     let tagged_impl = quote! {
         impl ::plug::Tagged<#interface::Descriptor> for #object {
-            const TAG: #tag_type = #tag_type::define(#tag);
+            const TAG: #tag_type = #tag_type::define(&#tag);
         }
     };
 

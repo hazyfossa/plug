@@ -37,12 +37,6 @@ pub enum Mode {
 struct InterfaceOptions {
     #[darling(default, rename = "remote")]
     is_remote: bool,
-
-    // NOTE: the default, string repr is performant enough for most cases
-    // it is stored as a pointer to a 'static str
-    // the only application for other reprs are tags with width less than that of a pointer
-    //
-    // TODO: support for tag_type (const define will need to be out-of-trait)
     tag_repr: Option<Type>,
 }
 
@@ -156,7 +150,11 @@ impl InterfaceShape {
         Ok(())
     }
 
-    fn register_method(&mut self, input: &mut TraitItemFn, assoc_names: &[Ident]) -> Result<&Method> {
+    fn register_method(
+        &mut self,
+        input: &mut TraitItemFn,
+        assoc_names: &[Ident],
+    ) -> Result<&Method> {
         let method = Method::from_trait(input, assoc_names)?;
 
         if matches!(method.fn_kind, FnKind::Const) && !self.dispatch_target.supports_const() {
@@ -220,9 +218,19 @@ impl InterfaceShape {
             assoc_types,
         } = self;
 
+        let default_repr = options.tag_repr.is_none();
         let tag_repr = options
             .tag_repr
             .unwrap_or_else(|| parse_quote! { &'static str });
+
+        // The wire reads the repr back in a deserializable form: the default
+        // `&'static str` repr is deserialized as a borrowed `&str`, a custom repr
+        // as itself (which must then be `Deserialize`).
+        let wire_repr: Type = if default_repr {
+            parse_quote!(&'de str)
+        } else {
+            tag_repr.clone()
+        };
 
         let maybe_remote = options
             .is_remote
@@ -236,15 +244,51 @@ impl InterfaceShape {
             #codegen // ALL, Object
             #maybe_remote
 
-            #[derive(::plug::Data, PartialEq, Clone, Copy)]
-            pub struct Tag(#tag_repr);
+            // A tag is a thin pointer to its repr, which lives in a private
+            // 'static const allocation. Every tag is pointer-sized regardless of
+            // the repr, and dispatch compares pointers, not repr contents.
+            #[derive(Clone, Copy)]
+            pub struct Tag(&'static #tag_repr);
+
+            // Pointer equality: distinct tags are distinct allocations, so this
+            // is what makes tag dispatch a chain of pointer comparisons.
+            impl PartialEq for Tag {
+                fn eq(&self, other: &Self) -> bool {
+                    ::core::ptr::eq(self.0, other.0)
+                }
+            }
+            impl Eq for Tag {}
 
             impl Tag {
-                pub(crate) const fn define(repr: #tag_repr) -> Self { Self(repr) }
+                pub(crate) const fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
 
                 // TODO: parse error with exhaustive hints
                 pub fn parse(value: impl PartialEq<#tag_repr>) -> Option<Self> {
-                    ALL.iter().find(|tag| &value == &tag.0).copied()
+                    ALL.iter().find(|tag| value.eq(tag.0)).copied()
+                }
+            }
+
+            // Serde is the only place the repr is read: serialize the pointee,
+            // deserialize a wire value and intern it back to a canonical tag.
+            impl ::plug::__codegen::serde::Serialize for Tag {
+                fn serialize<S>(&self, serializer: S) -> ::core::result::Result<S::Ok, S::Error>
+                where
+                    S: ::plug::__codegen::serde::Serializer,
+                {
+                    ::plug::__codegen::serde::Serialize::serialize(&*self.0, serializer)
+                }
+            }
+
+            impl<'de> ::plug::__codegen::serde::Deserialize<'de> for Tag {
+                fn deserialize<D>(deserializer: D) -> ::core::result::Result<Self, D::Error>
+                where
+                    D: ::plug::__codegen::serde::Deserializer<'de>,
+                {
+                    let value: #wire_repr =
+                        <#wire_repr as ::plug::__codegen::serde::Deserialize>::deserialize(deserializer)?;
+                    Tag::parse(value).ok_or_else(|| {
+                        <D::Error as ::plug::__codegen::serde::de::Error>::custom("unknown tag")
+                    })
                 }
             }
 
