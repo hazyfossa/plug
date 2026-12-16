@@ -199,18 +199,14 @@ impl InterfaceShape {
             };
         }
 
-        let assoc_defaults: Vec<AssocDefault> = self
+        let assoc_metas: Vec<AssocMeta> = self
             .assoc_types
             .iter()
-            .filter_map(|assoc| {
-                assoc.default.as_ref().map(|ty| AssocDefault {
-                    name: assoc.name.clone(),
-                    ty: ty.clone(),
-                })
+            .map(|assoc| AssocMeta {
+                name: assoc.name.clone(),
+                default: assoc.default.clone(),
             })
             .collect();
-
-        let assoc_names: Vec<Ident> = self.assoc_types.iter().map(|x| x.name.clone()).collect();
 
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
@@ -220,8 +216,7 @@ impl InterfaceShape {
                 .tag_repr
                 .clone()
                 .unwrap_or_else(|| parse_quote! { &'static str }),
-            assoc_types: Many::from(assoc_names).into(),
-            assoc_defaults: Many::from(assoc_defaults).into(),
+            assoc_types: Many::from(assoc_metas).into(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
         };
@@ -385,12 +380,35 @@ pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Resul
 
 // Interface meta is imported by impls
 
-parse!(
-    struct AssocDefault {
-        name: Ident,
-        ty: Type,
+// One entry per associated type: its name plus an optional default. Merges what
+// used to be separate name-only and default-only lists.
+pub struct AssocMeta {
+    pub name: Ident,
+    pub default: Option<Type>,
+}
+
+impl syn::parse::Parse for AssocMeta {
+    fn parse(input: syn::parse::ParseStream) -> Result<Self> {
+        let name = input.parse()?;
+        let default = if input.peek(syn::Token![=]) {
+            input.parse::<syn::Token![=]>()?;
+            Some(input.parse()?)
+        } else {
+            None
+        };
+        Ok(Self { name, default })
     }
-);
+}
+
+impl quote::ToTokens for AssocMeta {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        self.name.to_tokens(tokens);
+        if let Some(ty) = &self.default {
+            syn::Token![=](proc_macro2::Span::call_site()).to_tokens(tokens);
+            ty.to_tokens(tokens);
+        }
+    }
+}
 
 // TODO: custom "bool" type instead (needs to be bracketed like Many)
 syn::custom_keyword!(unsafe_assume_unique);
@@ -424,8 +442,7 @@ parse!(
         mode: Mode,
         assume_unique: AssumeUnique,
         tag_repr: Type,
-        assoc_types: Bracketed<Many<Ident>>,
-        assoc_defaults: Bracketed<Many<AssocDefault>>,
+        assoc_types: Bracketed<Many<AssocMeta>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
         // TODO: revisit this once we settle the AsyncMethod flow
         // might need more state than an Ident

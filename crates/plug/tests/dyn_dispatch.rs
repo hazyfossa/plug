@@ -122,3 +122,34 @@ fn tag_parse_interns_to_canonical_tags() {
     assert!(parsed == s.current_tag());
     assert!(Store::parse_tag("Missing").is_err());
 }
+
+#[plug(dyn)]
+trait Defaulted {
+    type C = u32;
+    fn make(c: Self::C) -> Self;
+    fn get(&self) -> u32;
+}
+
+mod defaulted_impl {
+    use super::Defaulted;
+    use plug::plug;
+
+    pub struct D(pub u32);
+
+    #[plug]
+    impl Defaulted::Interface for D {
+        // `type C` is omitted: the interface default must arrive through the meta.
+        fn make(c: Self::C) -> Defaulted::Object {
+            D(c).into()
+        }
+        fn get(&self) -> u32 {
+            self.0
+        }
+    }
+}
+
+#[test]
+fn assoc_default_is_applied_when_impl_omits_it() {
+    let c: Defaulted::C = 5u32.into();
+    assert_eq!(c.make().get(), 5);
+}

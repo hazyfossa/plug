@@ -5,17 +5,15 @@ use syn::{Ident, ImplItem, ItemImpl, Path, Result, Signature, Type, parse_quote}
 use crate::{
     amyhow, bail,
     interface::AssocType,
-    method::{CallTarget, Determinant, FnKind, Method, MethodArg},
+    method::{CallTarget, Determinant, Method, MethodArg},
     parse::PathExt,
 };
+
+use super::{Dispatched, current_tag_sig, interface_method, invalid_tag_fallback};
 
 // Inline storage capacity (bytes) when the interface does not set `inline = N`.
 // Impls that fit are stored in place; larger ones fall back to the heap.
 const DEFAULT_INLINE: usize = 128;
-
-fn is_async(method: &Method) -> bool {
-    matches!(method.fn_kind, FnKind::Async { .. })
-}
 
 // The interface-facing type of an argument: associated-type arguments surface as
 // their erased container, everything else keeps its own type.
@@ -31,7 +29,7 @@ fn interface_arg_ty(arg: &MethodArg) -> Type {
 // erased future (they borrow the receiver); everything else matches the interface
 // signature, which already binds `Self`/`Self::Assoc` to the erased carriers.
 fn mirror_sig(method: &Method) -> Signature {
-    if is_async(method) {
+    if method.is_async() {
         let name = &method.name;
         let mutability = &method.receiver().unwrap().mutability;
         let args = method.arguments(CallTarget::Interface);
@@ -64,7 +62,7 @@ fn bridge_method(method: &Method) -> TokenStream {
     let unwraps = assoc_unwraps(method);
 
     let call = quote! { <__T as Interface>::#name(self, #inputs) };
-    let body = if is_async(method) {
+    let body = if method.is_async() {
         quote! { #unwraps ::std::boxed::Box::pin(#call) }
     } else {
         quote! { #unwraps #call }
@@ -74,9 +72,17 @@ fn bridge_method(method: &Method) -> TokenStream {
 
 // Object forwards a stateful method straight into the erased mirror trait object.
 fn object_method(method: &Method) -> TokenStream {
-    let sig = method.signature(CallTarget::Interface);
     let call = method.call(CallTarget::Interface, &parse_quote!(self.inner));
-    quote! { pub #sig { #call } }
+    interface_method(method, quote! { #call })
+}
+
+// A registry call returns a value (or a 'static erased future for async statics).
+fn await_if_async(method: &Method, call: TokenStream) -> TokenStream {
+    if method.is_async() {
+        quote! { #call.await }
+    } else {
+        call
+    }
 }
 
 // The fn-pointer type stored in the registry for a static method. The determinant
@@ -84,7 +90,7 @@ fn object_method(method: &Method) -> TokenStream {
 // erased future since their arguments are owned.
 fn registry_fn_type(method: &Method) -> Type {
     let ret = &method.ret;
-    let ret: Type = if is_async(method) {
+    let ret: Type = if method.is_async() {
         parse_quote!(::plug::future::DynAsyncMethod<#ret>)
     } else {
         ret.clone()
@@ -111,30 +117,18 @@ fn registry_fn_type(method: &Method) -> Type {
 
 // A tag-dispatched static becomes a method on Tag that looks up its registration.
 fn tag_method(method: &Method) -> TokenStream {
-    let sig = method.signature(CallTarget::Interface);
     let name = &method.name;
     let inputs = method.inputs(CallTarget::Interface);
     let call = quote! { (registration(self).#name)(#inputs) };
-    let body = if is_async(method) {
-        quote! { #call.await }
-    } else {
-        call
-    };
-    quote! { pub #sig { #body } }
+    interface_method(method, await_if_async(method, call))
 }
 
 // An assoc-dispatched static becomes a method on the assoc container.
 fn assoc_method(method: &Method) -> TokenStream {
-    let sig = method.signature(CallTarget::Interface);
     let name = &method.name;
     let inputs = method.inputs(CallTarget::Interface);
     let call = quote! { (registration(self.tag).#name)(self, #inputs) };
-    let body = if is_async(method) {
-        quote! { #call.await }
-    } else {
-        call
-    };
-    quote! { pub #sig { #body } }
+    interface_method(method, await_if_async(method, call))
 }
 
 pub fn dispatch(
@@ -160,33 +154,25 @@ pub fn dispatch(
     let dyn_utils: syn::Path = parse_quote!(::plug::__codegen::dyn_utils);
     let storage: Type = parse_quote!(#dyn_utils::storage::RawOrBox<#cap>);
 
-    let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
+    // Erased carriers store their tag, so the getter just reads the field.
+    let current_tag = {
+        let sig = current_tag_sig();
+        quote! { #sig { self.tag } }
+    };
 
-    let mut stateful = Vec::new();
-    let mut tag_statics = Vec::new();
-    let mut assoc_statics = Vec::new();
-    for method in &dispatched {
-        match &method.determinant {
-            Determinant::SelfValue => {
-                // By-value (and other typed) receivers cannot be expressed on a
-                // dyn-compatible mirror; only borrowed receivers dispatch here.
-                if !matches!(
-                    method.receiver().unwrap().kind,
-                    syn::ReceiverKind::Reference(..)
-                ) {
-                    bail!(method.name => "By-value `self` receivers are not supported with dynamic dispatch");
-                }
-                stateful.push(*method);
-            }
-            Determinant::Tag => tag_statics.push(*method),
-            Determinant::Assoc { .. } => assoc_statics.push(*method),
+    let dispatched = Dispatched::new(methods);
+
+    // By-value (and other typed) receivers cannot be expressed on a
+    // dyn-compatible mirror; only borrowed receivers dispatch here.
+    for method in &dispatched.stateful {
+        if !matches!(method.receiver().unwrap().kind, syn::ReceiverKind::Reference(..)) {
+            bail!(method.name => "By-value `self` receivers are not supported with dynamic dispatch");
         }
     }
-    let has_statics = !tag_statics.is_empty() || !assoc_statics.is_empty();
 
-    let mirror_methods = stateful.iter().map(|m| mirror_sig(m));
-    let bridge_methods = stateful.iter().map(|m| bridge_method(m));
-    let object_methods = stateful.iter().map(|m| object_method(m));
+    let mirror_methods = dispatched.stateful.iter().map(|m| mirror_sig(m));
+    let bridge_methods = dispatched.stateful.iter().map(|m| bridge_method(m));
+    let object_methods = dispatched.stateful.iter().map(|m| object_method(m));
 
     let mirror = quote! {
         #[#dyn_utils::dyn_object(crate = #dyn_utils #dyn_object_bounds)]
@@ -206,9 +192,7 @@ pub fn dispatch(
         }
 
         impl Object {
-            pub fn current_tag(&self) -> Tag {
-                self.tag
-            }
+            #current_tag
             #(#object_methods)*
         }
 
@@ -224,10 +208,7 @@ pub fn dispatch(
 
     let assoc_products = assoc_types.iter().map(|assoc| {
         let assoc_name = &assoc.name;
-        let methods = assoc_statics
-            .iter()
-            .filter(|m| matches!(&m.determinant, Determinant::Assoc { assoc: a, .. } if a == assoc_name))
-            .map(|m| assoc_method(m));
+        let methods = dispatched.assoc_for(assoc_name).map(|m| assoc_method(m));
         quote! {
             pub struct #assoc_name {
                 tag: Tag,
@@ -235,9 +216,7 @@ pub fn dispatch(
             }
 
             impl #assoc_name {
-                pub fn current_tag(&self) -> Tag {
-                    self.tag
-                }
+                #current_tag
 
                 // Wraps a concrete impl's associated value; impls call this from
                 // their generated `From` impls (which live in other modules).
@@ -264,11 +243,15 @@ pub fn dispatch(
         }
     });
 
-    let reg_fields = tag_statics.iter().chain(assoc_statics.iter()).map(|m| {
-        let field = &m.name;
-        let ty = registry_fn_type(m);
-        quote! { pub #field: #ty, }
-    });
+    let reg_fields = dispatched
+        .tag
+        .iter()
+        .chain(dispatched.assoc.iter())
+        .map(|m| {
+            let field = &m.name;
+            let ty = registry_fn_type(m);
+            quote! { pub #field: #ty, }
+        });
 
     // Tie the section statics to the interface trait's source location so that
     // link-section derives distinct section names for different interfaces.
@@ -289,12 +272,8 @@ pub fn dispatch(
         pub static #tags_ident: #link_section::TypedSection<Tag>;
     };
 
-    let lookup = has_statics.then(|| {
-        let fallback = if assume_unique {
-            quote! { unsafe { ::core::hint::unreachable_unchecked() } }
-        } else {
-            quote! { unreachable!("invalid tag") }
-        };
+    let lookup = dispatched.has_statics().then(|| {
+        let fallback = invalid_tag_fallback(assume_unique);
         quote! {
             fn registration(tag: Tag) -> &'static Registration {
                 for r in REGISTRY.as_slice() {
@@ -307,8 +286,8 @@ pub fn dispatch(
         }
     });
 
-    let tag_methods = tag_statics.iter().map(|m| tag_method(m));
-    let tag_impl = (!tag_statics.is_empty()).then(|| {
+    let tag_methods = dispatched.tag.iter().map(|m| tag_method(m));
+    let tag_impl = (!dispatched.tag.is_empty()).then(|| {
         quote! {
             impl Tag {
                 #(#tag_methods)*
@@ -340,7 +319,7 @@ fn dyn_static_field(method: &Method, object: &Path, interface: &Path) -> Result<
     let iface = quote! { <#object as #interface::Interface> };
     let args = method.args();
     let call_inputs: Vec<Ident> = args.iter().map(|a| a.ident().clone()).collect();
-    let async_ = matches!(method.fn_kind, FnKind::Async { .. });
+    let async_ = method.is_async();
 
     let call = quote! { #iface::#name(#(#call_inputs),*) };
     let call = if async_ {
@@ -393,7 +372,7 @@ pub fn dyn_registration(
     let mut static_fields = Vec::new();
     for item in &mut item_impl.items {
         if let ImplItem::Fn(func) = item {
-            let method = Method::from_impl_with_assocs(func, assoc_names)?;
+            let method = Method::from_impl(func, assoc_names)?;
             if method.receiver().is_none() && method.requires_dispatch() {
                 static_fields.push(dyn_static_field(&method, object, interface)?);
             }

@@ -50,7 +50,7 @@ impl Impl {
     }
 
     fn register_method(&mut self, func: &mut ImplItemFn) -> Result<()> {
-        let method = Method::from_impl(func)?;
+        let method = Method::from_impl(func, &[])?;
 
         if matches!(method.fn_kind, FnKind::Const) {
             self.copy_to_inherent(func);
@@ -164,16 +164,17 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
     } = ctx;
 
     let mode = meta.mode.clone();
-    let assoc_names = meta.assoc_types.inner.inner.clone();
+    let assoc_metas = meta.assoc_types.inner.inner;
+    let assoc_names: Vec<Ident> = assoc_metas.iter().map(|a| a.name.clone()).collect();
 
-    for default in meta.assoc_defaults.inner.inner {
-        let name = default.name;
-        let ty = default.ty;
+    for assoc in &assoc_metas {
+        let Some(ty) = &assoc.default else { continue };
+        let name = &assoc.name;
 
         let already_set = item_impl
             .items
             .iter()
-            .any(|item| matches!(item, ImplItem::Type(assoc) if assoc.ident == name));
+            .any(|item| matches!(item, ImplItem::Type(a) if &a.ident == name));
 
         if !already_set {
             item_impl.items.push(parse_quote! { type #name = #ty; });

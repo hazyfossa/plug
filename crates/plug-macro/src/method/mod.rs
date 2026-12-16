@@ -65,13 +65,9 @@ impl Method {
         Ok(method)
     }
 
-    pub fn from_impl(func: &mut ImplItemFn) -> Result<Self> {
-        Self::parse(&mut func.attrs, &mut func.sig, &[])
-    }
-
-    // Impl-side parse that also detects associated-type arguments and resolves
-    // the determinant, so the dyn registration can build static-dispatch wrappers.
-    pub fn from_impl_with_assocs(func: &mut ImplItemFn, assoc_types: &[Ident]) -> Result<Self> {
+    // Impl-side parse: detects associated-type arguments (when their names are
+    // known) and resolves the determinant so dispatch codegen can build wrappers.
+    pub fn from_impl(func: &mut ImplItemFn, assoc_types: &[Ident]) -> Result<Self> {
         let mut method = Self::parse(&mut func.attrs, &mut func.sig, assoc_types)?;
         method.determinant = Determinant::resolve(&method)?;
         Ok(method)
@@ -135,9 +131,8 @@ impl Method {
             bail!(t => "Not supported. Consider returning an associated type.")
         }
 
-        // Provisional: only trait items resolve the determinant against the
-        // interface's associated types; impl-side methods never dispatch.
-        // TODO: is this even necessary here
+        // Provisional; callers refine it via `Determinant::resolve` against the
+        // interface's associated types.
         let determinant = match receiver {
             Some(_) => Determinant::SelfValue,
             None => Determinant::Tag,
@@ -168,6 +163,10 @@ impl Method {
 
     pub fn requires_dispatch(&self) -> bool {
         !self.is_final
+    }
+
+    pub fn is_async(&self) -> bool {
+        matches!(self.fn_kind, FnKind::Async { .. })
     }
 
     // At the interface boundary the determinant argument becomes the receiver,
@@ -388,7 +387,7 @@ mod tests {
         let mut func: ImplItemFn = parse_quote! {
             fn make(#[plug(determinant)] cfg: Self::Config) -> Object { todo!() }
         };
-        Method::from_impl(&mut func).unwrap();
+        Method::from_impl(&mut func, &assoc_names(&["Config"])).unwrap();
         assert!(!quote! { #func }.to_string().contains("plug"));
     }
 

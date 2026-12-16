@@ -9,7 +9,9 @@ use crate::{
     parse::PathExt,
 };
 
-use super::DispatchTarget;
+use super::{
+    DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback,
+};
 
 // Technically, this is a self-referrential struct
 struct ImplRef {
@@ -79,12 +81,7 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method, assume_unique: bool) 
             //
             // With `unsafe_assume_unique` the caller guarantees every tag is one
             // of the canonical allocations, so the fallthrough is impossible.
-            let fallback = if assume_unique {
-                quote! { unsafe { ::core::hint::unreachable_unchecked() } }
-            } else {
-                quote! { unreachable!("invalid tag") }
-            };
-            let mut chain = fallback;
+            let mut chain = invalid_tag_fallback(assume_unique);
             for impl_ in impls.iter().rev() {
                 let tag = impl_.tag();
                 let extractions = assoc_extractions(method, &impl_.variant, single_impl);
@@ -101,8 +98,7 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method, assume_unique: bool) 
         }
     };
 
-    let sig = method.signature(CallTarget::Interface);
-    quote! { pub #sig { #body } }
+    interface_method(method, body)
 }
 
 fn current_tag_method(impls: &[ImplRef]) -> TokenStream {
@@ -111,11 +107,8 @@ fn current_tag_method(impls: &[ImplRef]) -> TokenStream {
         let tag = impl_.tag();
         quote! { Self::#variant(_) => #tag, }
     });
-    quote! {
-        pub fn current_tag(&self) -> Tag {
-            match self { #(#branches)* }
-        }
-    }
+    let sig = current_tag_sig();
+    quote! { #sig { match self { #(#branches)* } } }
 }
 
 // A product type holds one variant per impl.
@@ -189,18 +182,16 @@ pub fn dispatch(
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
     let current_tag = current_tag_method(&impls);
 
-    let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
+    let dispatched = Dispatched::new(methods);
 
     let object_methods = dispatched
+        .stateful
         .iter()
-        .copied()
-        .filter(|m| matches!(m.determinant, Determinant::SelfValue))
         .map(|m| dispatch_one_method(&impls, m, assume_unique));
 
     let tag_methods = dispatched
+        .tag
         .iter()
-        .copied()
-        .filter(|m| matches!(m.determinant, Determinant::Tag))
         .map(|m| dispatch_one_method(&impls, m, assume_unique));
 
     let object_fields: Vec<(Ident, Type)> = impls
@@ -228,9 +219,7 @@ pub fn dispatch(
         let product = product_type(name, &assoc.bounds, &fields);
 
         let assoc_methods = dispatched
-            .iter()
-            .copied()
-            .filter(|m| matches!(&m.determinant, Determinant::Assoc { assoc: a, .. } if a == name))
+            .assoc_for(name)
             .map(|m| dispatch_one_method(&impls, m, assume_unique));
 
         quote! {
