@@ -197,3 +197,25 @@ pub fn parse_attrs<T: darling::FromAttributes>(x: &mut Vec<Attribute>) -> Result
 
     Ok(T::from_attributes(&attrs)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The wrappers must parse and re-emit symmetrically: `Many` is comma-terminated
+    // (trailing comma included), `Bracketed` round-trips through `[]`. The meta
+    // import chain relies on this symmetry to pass data between macro expansions.
+    #[test]
+    fn many_and_bracketed_roundtrip() {
+        let many: Many<Path> = syn::parse_str("A, B,").unwrap();
+        assert_eq!(many.inner.len(), 2);
+        assert_eq!(many.to_token_stream().to_string(), "A , B ,");
+
+        let bracketed: Bracketed<Many<Path>> = syn::parse_str("[A, B]").unwrap();
+        let tokens = bracketed.to_token_stream();
+        assert_eq!(tokens.to_string(), "[A , B ,]");
+
+        let reparsed: Bracketed<Many<Path>> = syn::parse2(tokens).unwrap();
+        assert_eq!(reparsed.inner.inner.len(), 2);
+    }
+}

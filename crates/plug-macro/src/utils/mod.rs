@@ -39,8 +39,6 @@ pub fn retain_by_mask<T>(mask: &[bool], values: &mut Vec<T>) {
     values.retain(|_| *iter.next().unwrap());
 }
 
-pub const SERDE_PATH: &str = "::plug::__codegen::serde";
-
 macro_rules! TokenDef {
     ($($tt:tt)*) => {
         syn::Token![$($tt)*](proc_macro2::Span::call_site())

@@ -278,15 +278,15 @@ impl InterfaceShape {
 
             impl Tag {
                 pub(crate) const #maybe_unsafe fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
+            }
 
-                pub fn parse(
-                    value: impl PartialEq<#tag_repr>,
-                ) -> ::core::result::Result<Self, ::plug::TagParseError<Descriptor>> {
-                    ALL.iter()
-                        .find(|tag| value.eq(tag.0))
-                        .copied()
-                        .ok_or_else(::plug::TagParseError::new)
-                }
+            pub fn parse_tag(
+                value: impl PartialEq<#tag_repr>,
+            ) -> ::core::result::Result<Tag, ::plug::TagParseError<Descriptor>> {
+                ALL.iter()
+                    .find(|tag| value.eq(tag.0))
+                    .copied()
+                    .ok_or_else(::plug::TagParseError::new)
             }
 
             impl ::core::fmt::Display for Tag {
@@ -313,15 +313,9 @@ impl InterfaceShape {
                 {
                     let value: #wire_repr =
                         <#wire_repr as ::plug::__codegen::serde::Deserialize>::deserialize(deserializer)?;
-                    Tag::parse(value).map_err(|e| {
+                    parse_tag(value).map_err(|e| {
                         <D::Error as ::plug::__codegen::serde::de::Error>::custom(e)
                     })
-                }
-            }
-
-            impl Object {
-                pub(crate) fn current_tag(&self) -> Tag {
-                    todo!();
                 }
             }
 

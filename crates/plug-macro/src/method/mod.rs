@@ -467,4 +467,23 @@ mod tests {
         let sig = method.signature(CallTarget::Interface);
         assert!(quote! { #sig }.to_string().contains("Self :: Other"));
     }
+
+    // Both branches of the `is_future` decision: a bare `impl Future` return is
+    // redirected to `async`, any other `impl Trait` return is rejected outright.
+    #[test]
+    fn impl_trait_returns_are_rejected() {
+        let mut future: TraitItemFn = parse_quote! { fn f() -> impl Future; };
+        let err = Method::from_trait(&mut future, &[])
+            .err()
+            .expect("impl Future return must be rejected")
+            .to_string();
+        assert!(err.contains("async"), "{err}");
+
+        let mut other: TraitItemFn = parse_quote! { fn f() -> impl Clone; };
+        let err = Method::from_trait(&mut other, &[])
+            .err()
+            .expect("impl Trait return must be rejected")
+            .to_string();
+        assert!(err.contains("associated type"), "{err}");
+    }
 }

@@ -81,12 +81,17 @@ impl Impl {
         let meta = ctx.interface.join(format_ident!("__meta"));
         let cons = with_import!(meta => register_impl_inner(ctx))?;
 
+        let inherent_impl = (!inherents.is_empty()).then(|| {
+            quote! {
+                impl #object {
+                    #(#inherents)*
+                }
+            }
+        });
+
         let content = quote! {
             #cons
-
-            impl #object {
-                #(#inherents)*
-            }
+            #inherent_impl
         };
 
         Ok(content)

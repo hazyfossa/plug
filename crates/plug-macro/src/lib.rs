@@ -6,7 +6,7 @@
 // token wormhole for assoc type defaults
 // #[plug(manual)] trait bounds
 // hint when toplevel macro is placed on `fn`
-// getters for tags for all determinants
+// `inherit` mode
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -43,13 +43,12 @@ pub fn data(input: TokenStream) -> TokenStream {
     item.attrs
         .push(parse_quote!(#[::plug::__codegen::plug_macro::__annihilate]));
 
-    let serde_path = SERDE_PATH;
     quote! {
         #[derive(
             ::plug::__codegen::serde::Serialize,
             ::plug::__codegen::serde::Deserialize
         )]
-        #[serde(crate = #serde_path)]
+        #[serde(crate = "::plug::__codegen::serde")]
         #item
     }
     .into()

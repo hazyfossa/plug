@@ -105,8 +105,22 @@ fn dispatch_one_method(impls: &[ImplRef], method: &Method, assume_unique: bool) 
     quote! { pub #sig { #body } }
 }
 
-// A product type holds one variant per impl. `Object` and every associated
-// type share this shape, differing only in the per-impl field type.
+fn current_tag_method(impls: &[ImplRef]) -> TokenStream {
+    let branches = impls.iter().map(|impl_| {
+        let variant = &impl_.variant;
+        let tag = impl_.tag();
+        quote! { Self::#variant(_) => #tag, }
+    });
+    quote! {
+        pub fn current_tag(&self) -> Tag {
+            match self { #(#branches)* }
+        }
+    }
+}
+
+// A product type holds one variant per impl.
+// The size of product types is currently the size of largest type
+// in the product
 fn product_type(name: &Ident, derives: &[Path], fields: &[(Ident, Type)]) -> TokenStream {
     let variants: Vec<_> = fields.iter().map(|(variant, _)| variant).collect();
     let types: Vec<_> = fields.iter().map(|(_, ty)| ty).collect();
@@ -173,6 +187,7 @@ pub fn dispatch(
     let impls = resolve_impls(target, name)?;
 
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
+    let current_tag = current_tag_method(&impls);
 
     let dispatched: Vec<&Method> = methods.iter().filter(|m| m.requires_dispatch()).collect();
 
@@ -222,6 +237,7 @@ pub fn dispatch(
             #product
 
             impl #name {
+                #current_tag
                 #(#assoc_methods)*
             }
         }
@@ -234,6 +250,7 @@ pub fn dispatch(
         #(#assoc_products)*
 
         impl Object {
+            #current_tag
             #(#object_methods)*
         }
 
@@ -307,7 +324,7 @@ mod tests {
         let method = Method::from_trait(&mut item, &assoc).unwrap();
 
         let tokens = dispatch_one_method(&[impl_ref()], &method, false).to_string();
-        assert!(tokens.contains("fn make (self)"));
+        assert!(tokens.contains("fn make (self ,)"));
         assert!(tokens.contains("match self"));
         assert!(tokens.contains("Config :: TestImpl (cfg)"));
         assert!(!tokens.contains("_ =>"));
@@ -356,5 +373,97 @@ mod tests {
         let tokens = dispatch_one_method(&[impl_ref()], &method, true).to_string();
         assert!(tokens.contains("unsafe { :: core :: hint :: unreachable_unchecked () }"));
         assert!(!tokens.contains("unreachable !"));
+    }
+
+    #[test]
+    fn current_tag_maps_every_variant_to_its_impls_tag() {
+        let impls = [
+            ImplRef {
+                path: parse_quote!(A),
+                variant: ident("A"),
+            },
+            ImplRef {
+                path: parse_quote!(B),
+                variant: ident("B"),
+            },
+        ];
+
+        let tokens = current_tag_method(&impls).to_string();
+        assert!(tokens.contains("pub fn current_tag (& self) -> Tag"));
+        assert!(tokens.contains("match self"));
+        assert!(
+            tokens.contains("Self :: A (_) => < A as :: plug :: Tagged < Descriptor >> :: TAG")
+        );
+        assert!(
+            tokens.contains("Self :: B (_) => < B as :: plug :: Tagged < Descriptor >> :: TAG")
+        );
+        assert!(!tokens.contains("_ =>"));
+        assert!(!tokens.contains("unreachable"));
+    }
+
+    // The getter is spliced into `impl Object` and into each assoc product's
+    // impl block (the latter inside a closure). Parse the whole dispatch output
+    // and require the `&self -> Tag` contract exactly once per carrier, so a
+    // refactor that drops or duplicates either splice site fails here. The only
+    // method is assoc-determinant, so `Object` has no stateful methods of its
+    // own — the getter must still be emitted.
+    #[test]
+    fn dispatch_emits_current_tag_on_every_determinant_carrier() {
+        let target = DispatchTarget {
+            mode: Mode::Direct,
+            paths: Some(vec![parse_quote!(A), parse_quote!(B)]),
+        };
+        let assoc_names = [ident("Config"), ident("Other")];
+        let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };
+        let methods = [Method::from_trait(&mut item, &assoc_names).unwrap()];
+        let assoc_types: Vec<_> = assoc_names
+            .iter()
+            .map(|name| AssocType {
+                name: name.clone(),
+                bounds: Vec::new(),
+                default: None,
+            })
+            .collect();
+
+        let tokens =
+            dispatch(&target, &ident("Test"), &methods, Vec::new(), &assoc_types, false).unwrap();
+        let file: syn::File = syn::parse2(tokens).unwrap();
+
+        for carrier in ["Object", "Config", "Other"] {
+            let mut getters = file
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    syn::Item::Impl(impl_) if impl_.trait_.is_none() => Some(impl_),
+                    _ => None,
+                })
+                .filter(|impl_| {
+                    matches!(&*impl_.self_ty,
+                        syn::Type::Path(p) if p.path.segments.last().unwrap().ident == carrier)
+                })
+                .flat_map(|impl_| impl_.items.iter())
+                .filter_map(|item| match item {
+                    syn::ImplItem::Fn(f) if f.sig.ident == "current_tag" => Some(f),
+                    _ => None,
+                });
+
+            let getter = getters
+                .next()
+                .unwrap_or_else(|| panic!("no current_tag on {carrier}"));
+            assert!(getters.next().is_none(), "duplicate current_tag on {carrier}");
+
+            assert!(
+                matches!(getter.sig.inputs.first(),
+                    Some(syn::FnArg::Receiver(r))
+                        if matches!(r.kind, syn::ReceiverKind::Reference(_, _, None))),
+                "current_tag on {carrier} must take &self"
+            );
+            assert!(
+                matches!(&getter.sig.output,
+                    syn::ReturnType::Type(_, ty)
+                        if matches!(&**ty, syn::Type::Path(p) if p.path.segments.last().unwrap().ident == "Tag")),
+                "current_tag on {carrier} must return Tag"
+            );
+        }
     }
 }

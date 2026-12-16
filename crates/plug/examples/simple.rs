@@ -49,7 +49,7 @@ async fn do_something() {
 
     let x = config.constructor();
 
-    let tag = Test::Tag::parse("Impl").expect("Provided invalid tag");
+    let tag = Test::parse_tag("Impl").expect("Provided invalid tag");
 
     let a = x.bar();
     let b = x.foo().await;
