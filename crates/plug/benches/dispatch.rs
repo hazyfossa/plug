@@ -56,7 +56,7 @@ macro_rules! dispatch_suite {
 
 dispatch_suite!(direct, Iface, C3, [plug(C0, C1, C2, C3)], C0, C1, C2, C3);
 
-// dispatch_suite!(dynamic, Iface, C3, [plug(dyn)], C0, C1, C2, C3);
+dispatch_suite!(dynamic, Iface, C3, [plug(dyn)], C0, C1, C2, C3);
 
 mod concrete {
     use divan::{Bencher, black_box};

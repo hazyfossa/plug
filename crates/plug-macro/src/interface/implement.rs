@@ -7,7 +7,7 @@ use syn::{
 
 use crate::{
     TokenDef, bail,
-    interface::{InterfaceMeta, Mode},
+    interface::{InterfaceMeta, Mode, dispatch::dynamic::dyn_registration},
     meta_passing::with_import,
     method::{CallTarget, FnKind, Method},
     parse::{Many, PathExt, Tokens, parse},
@@ -163,6 +163,9 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         impl_methods,
     } = ctx;
 
+    let mode = meta.mode.clone();
+    let assoc_names = meta.assoc_types.inner.inner.clone();
+
     for default in meta.assoc_defaults.inner.inner {
         let name = default.name;
         let ty = default.ty;
@@ -177,8 +180,12 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         }
     }
 
+    let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
+    let tag_repr = meta.tag_repr;
+    let repr = tag.inner;
+
     // Signal is the thing that allows us to gather implementations
-    let signal = match meta.mode {
+    let signal = match &mode {
         Mode::Direct => None,
         Mode::FromMod => {
             let marker = registered_module_object_marker(interface.last_ident()?);
@@ -188,7 +195,13 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
                 pub(crate) type #marker = #object;
             })
         }
-        Mode::Dynamic => todo!("dyn registration"),
+        Mode::Dynamic => Some(dyn_registration(
+            &object,
+            &interface,
+            &tag_type,
+            &assoc_names,
+            &mut item_impl,
+        )?),
     };
 
     for sig in impl_methods.inner {
@@ -205,11 +218,6 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
             todo!("variable async path");
         };
     }
-
-    //
-    let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
-    let tag_repr = meta.tag_repr;
-    let repr = tag.inner;
 
     let define_call = if meta.assume_unique.0 {
         quote! { unsafe { #tag_type::define(&REPR) } }

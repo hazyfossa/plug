@@ -41,6 +41,14 @@ struct InterfaceOptions {
     #[darling(default, rename = "unsafe_assume_unique")]
     assume_unique: bool,
 
+    // dyn-only: add Send + Sync bounds to the erased storage so Object is shareable.
+    #[darling(default, rename = "shared")]
+    shared: bool,
+
+    // dyn-only: inline storage capacity in bytes; larger impls fall back to the heap.
+    #[darling(default)]
+    inline: Option<usize>,
+
     tag_repr: Option<Type>,
 }
 
@@ -127,9 +135,6 @@ impl InterfaceShape {
     }
 
     fn register_assoc_type(&mut self, assoc: &mut TraitItemType) -> Result<()> {
-        if matches!(self.dispatch_target.mode(), Mode::Dynamic) {
-            bail!(assoc => "Associated types are not supported with dynamic dispatch");
-        }
         ensure_empty_tokens!(assoc.generics.params, "Generic associated types are TBD");
         if assoc.generics.where_clause.is_some() {
             bail!(assoc => "Where clauses on associated types are TBD");
@@ -205,6 +210,8 @@ impl InterfaceShape {
             })
             .collect();
 
+        let assoc_names: Vec<Ident> = self.assoc_types.iter().map(|x| x.name.clone()).collect();
+
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
             assume_unique: AssumeUnique(self.options.assume_unique),
@@ -213,6 +220,7 @@ impl InterfaceShape {
                 .tag_repr
                 .clone()
                 .unwrap_or_else(|| parse_quote! { &'static str }),
+            assoc_types: Many::from(assoc_names).into(),
             assoc_defaults: Many::from(assoc_defaults).into(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
@@ -231,6 +239,14 @@ impl InterfaceShape {
             traits,
             assoc_types,
         } = self;
+
+        let is_dynamic = matches!(dispatch_target.mode(), Mode::Dynamic);
+        if is_dynamic && options.is_remote {
+            bail!(name => "`remote` is not supported with dynamic dispatch");
+        }
+        if is_dynamic && !traits.is_empty() {
+            bail!(name => "Supertraits are not supported with dynamic dispatch");
+        }
 
         let default_repr = options.tag_repr.is_none();
         let tag_repr = options
@@ -258,6 +274,8 @@ impl InterfaceShape {
             traits,
             &assoc_types,
             options.assume_unique,
+            options.shared,
+            options.inline,
         )?;
 
         let maybe_unsafe = options.assume_unique.then_some(quote! { unsafe });
@@ -286,7 +304,7 @@ impl InterfaceShape {
             pub fn parse_tag(
                 value: impl PartialEq<#tag_repr>,
             ) -> ::core::result::Result<Tag, ::plug::TagParseError<Descriptor>> {
-                ALL.iter()
+                all().iter()
                     .find(|tag| value.eq(tag.0))
                     .copied()
                     .ok_or_else(::plug::TagParseError::new)
@@ -327,7 +345,9 @@ impl InterfaceShape {
             impl ::plug::InterfaceDescriptor for Descriptor {
                 type Object = Object;
                 type Tag = Tag;
-                const ALL: &[Self::Tag] = ALL;
+                fn all() -> &'static [Self::Tag] {
+                    all()
+                }
             }
 
             impl Object {
@@ -404,6 +424,7 @@ parse!(
         mode: Mode,
         assume_unique: AssumeUnique,
         tag_repr: Type,
+        assoc_types: Bracketed<Many<Ident>>,
         assoc_defaults: Bracketed<Many<AssocDefault>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
         // TODO: revisit this once we settle the AsyncMethod flow

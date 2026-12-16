@@ -69,9 +69,11 @@ pub fn dispatch(
     traits: Vec<Path>,
     assoc_types: &[AssocType],
     assume_unique: bool,
+    shared: bool,
+    inline: Option<usize>,
 ) -> Result<TokenStream> {
     match target.mode {
-        Mode::Dynamic => dynamic::dispatch(),
+        Mode::Dynamic => dynamic::dispatch(name, methods, assoc_types, assume_unique, shared, inline),
         _ => direct::dispatch(target, name, methods, traits, assoc_types, assume_unique),
     }
 }

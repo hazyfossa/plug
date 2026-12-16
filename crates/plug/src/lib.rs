@@ -16,7 +16,7 @@ impl<T: for<'a> BorrowedData<'a> + 'static> Data for T {}
 pub trait InterfaceDescriptor {
     type Object;
     type Tag: BorrowedData<'static> + PartialEq + Copy + fmt::Display;
-    const ALL: &[Self::Tag];
+    fn all() -> &'static [Self::Tag];
 }
 
 pub trait Tagged<I: InterfaceDescriptor> {
@@ -46,7 +46,7 @@ impl<D: InterfaceDescriptor> Default for TagParseError<D> {
 impl<D: InterfaceDescriptor> fmt::Display for TagParseError<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("invalid tag; expected one of: ")?;
-        for (i, tag) in D::ALL.iter().enumerate() {
+        for (i, tag) in D::all().iter().enumerate() {
             if i != 0 {
                 f.write_str(", ")?;
             }
@@ -69,4 +69,9 @@ pub mod __codegen {
     pub use eyre; // TODO: better error handling
     pub use plug_macro;
     pub use serde;
+
+    #[cfg(feature = "dyn")]
+    pub use dyn_utils;
+    #[cfg(feature = "dyn")]
+    pub use link_section;
 }

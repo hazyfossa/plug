@@ -12,7 +12,7 @@ mod args;
 mod bind;
 mod determinant;
 
-use args::MethodArg;
+pub use args::MethodArg;
 use bind::bind_self;
 pub use determinant::Determinant;
 
@@ -67,6 +67,22 @@ impl Method {
 
     pub fn from_impl(func: &mut ImplItemFn) -> Result<Self> {
         Self::parse(&mut func.attrs, &mut func.sig, &[])
+    }
+
+    // Impl-side parse that also detects associated-type arguments and resolves
+    // the determinant, so the dyn registration can build static-dispatch wrappers.
+    pub fn from_impl_with_assocs(func: &mut ImplItemFn, assoc_types: &[Ident]) -> Result<Self> {
+        let mut method = Self::parse(&mut func.attrs, &mut func.sig, assoc_types)?;
+        method.determinant = Determinant::resolve(&method)?;
+        Ok(method)
+    }
+
+    pub fn receiver(&self) -> Option<&Receiver> {
+        self.receiver.as_ref()
+    }
+
+    pub fn args(&self) -> &[MethodArg] {
+        &self.args
     }
 
     fn parse(

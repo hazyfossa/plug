@@ -46,6 +46,10 @@ where
 pub type DynAsyncMethod<T, const LIKELY_SYNC: bool = false> =
     AsyncMethod<Pin<Box<dyn Future<Output = T>>>, LIKELY_SYNC>;
 
+// Erased future for a stateful async method: it borrows the receiver, so it
+// carries the receiver's lifetime rather than being 'static like DynAsyncMethod.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
 impl<F: Future + 'static, const LIKELY_SYNC: bool> AsyncMethod<F, LIKELY_SYNC>
 where
     F::Output: Unpin,

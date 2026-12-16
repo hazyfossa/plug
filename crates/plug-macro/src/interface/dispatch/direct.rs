@@ -246,6 +246,10 @@ pub fn dispatch(
     let content = quote! {
         pub const ALL: &[Tag] = &[#(#tags,)*];
 
+        pub fn all() -> &'static [Tag] {
+            ALL
+        }
+
         #object
         #(#assoc_products)*
 

@@ -7,9 +7,11 @@ edition = "2024"
 eyre = "0.6.14"
 plug-macro = { path = "../plug-macro" }
 serde = { version = "1.0.229", features = ["derive"] }
+dyn-utils = { version = "0.1.1", optional = true }
+link-section = { version = "0.19.5", optional = true }
 
 [features]
-dyn = []
+dyn = ["dep:dyn-utils", "dep:link-section"]
 default = ["dyn"]
 
 [dev-dependencies]
