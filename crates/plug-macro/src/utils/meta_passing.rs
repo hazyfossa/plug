@@ -1,16 +1,8 @@
-use std::{
-    collections::HashMap,
-    sync::{LazyLock, RwLock},
-};
-
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{Ident, LitInt, Path, Result, parse::Parse, parse_quote};
+use syn::{Ident, Path, Result, parse::Parse};
 
-use crate::{
-    amyhow,
-    parse::{Bracketed, Many, Tokens, parse},
-};
+use crate::parse::{Bracketed, Many, Tokens, parse};
 
 pub fn export<T: ToTokens>(marker: Ident, input: T) -> TokenStream {
     quote! {
@@ -44,37 +36,10 @@ impl RawImport {
     }
 }
 
-// TODO: this could be linktime...
-type Callback = fn(RawImport) -> Result<TokenStream>;
-type CallbackToken = u32;
-
-#[derive(Default)]
-struct CallbackRegistry {
-    free_token: CallbackToken,
-    inner: HashMap<CallbackToken, Callback>,
-}
-
-impl CallbackRegistry {
-    fn register(&mut self, f: Callback) -> CallbackToken {
-        let token = self.free_token;
-        self.free_token += 1;
-        self.inner.insert(token, f);
-        token
-    }
-
-    // Callbacks fire exactly once per import chain; removing them keeps
-    // the registry from growing for the lifetime of the proc-macro server
-    fn take(&mut self, token: CallbackToken) -> Option<Callback> {
-        self.inner.remove(&token)
-    }
-}
-
-static CB: LazyLock<RwLock<CallbackRegistry>> =
-    LazyLock::new(|| RwLock::new(CallbackRegistry::default()));
+pub type Continuation = fn(RawImport) -> Result<TokenStream>;
 
 parse!(
     struct ImportContinuation {
-        callback_token: LitInt,
         passed: Tokens,
     }
 );
@@ -88,12 +53,11 @@ parse!(
 );
 
 impl ImportChain {
-    fn new(sources: Vec<Path>, callback_token: CallbackToken, pass: TokenStream) -> Self {
+    fn new(sources: Vec<Path>, pass: TokenStream) -> Self {
         Self {
             got: Many::from(Vec::new()).into(),
             remaining_sources: Many::from(sources).into(),
             cons: ImportContinuation {
-                callback_token: parse_quote!(#callback_token),
                 passed: pass.into(),
             }
             .into(),
@@ -102,23 +66,13 @@ impl ImportChain {
 }
 
 // TODO: non-empty case can be outlined as declarative macro
-pub fn import_advance(mut chain: ImportChain) -> Result<TokenStream> {
+pub fn import_advance(mut chain: ImportChain, done: Continuation) -> Result<TokenStream> {
     match chain.remaining_sources.inner.inner.pop() {
         Some(source) => Ok(quote! { #source!(#chain); }),
         None => {
-            let cons = chain.cons.inner;
-
-            let aux = cons.passed.inner;
-            let callback_token = cons.callback_token.base10_parse()?;
+            let aux = chain.cons.inner.passed.inner;
             let imported = chain.got.inner.inner.into_iter().map(|x| x.inner).collect();
-
-            let callback = CB
-                .write()
-                .unwrap()
-                .take(callback_token)
-                .ok_or_else(|| amyhow!(=> "undefined callback token: {callback_token}"))?;
-
-            callback(RawImport { imported, aux })
+            done(RawImport { imported, aux })
         }
     }
 }
@@ -126,32 +80,11 @@ pub fn import_advance(mut chain: ImportChain) -> Result<TokenStream> {
 pub fn import<Aux: ToTokens>(
     sources: impl IntoIterator<Item = Path>,
     aux: Aux,
-    callback: Callback,
+    done: Continuation,
 ) -> Result<TokenStream> {
-    let token = CB.write().unwrap().register(callback);
-
     let sources = sources.into_iter().collect();
     let pass = aux.to_token_stream();
-    let chain = ImportChain::new(sources, token, pass);
+    let chain = ImportChain::new(sources, pass);
 
-    import_advance(chain)
+    import_advance(chain, done)
 }
-
-macro_rules! with_import {
-    ($source:ident => $fn:ident($aux:ident)) => {
-        $crate::meta_passing::with_import!(#stack [$source] => |$aux, imported_raw| {
-            let mut raw = imported_raw;
-            let imp = raw.pop().unwrap();
-            $fn($aux, imp)
-        })
-    };
-
-    (#stack $sources:expr => |$aux:ident, $imp:ident| { $($body:tt)* } ) => {
-        $crate::meta_passing::import($sources, $aux, move |raw| {
-            let ($aux, $imp) = raw.decode()?;
-            $($body)*
-        })
-    };
-}
-
-pub(crate) use with_import;

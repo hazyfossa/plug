@@ -22,7 +22,7 @@ mod implement;
 
 use dispatch::DispatchTarget;
 
-pub use implement::{const_redirect, register_impl};
+pub use implement::{const_redirect, finish_import, register_impl};
 
 parse!(
 #[derive(Clone)]

@@ -8,7 +8,7 @@ use syn::{
 use crate::{
     TokenDef, bail,
     interface::{InterfaceMeta, Mode, dispatch::dynamic::dyn_registration},
-    meta_passing::with_import,
+    meta_passing::{RawImport, import},
     method::{CallTarget, FnKind, Method},
     parse::{Many, PathExt, Tokens, parse},
 };
@@ -79,7 +79,7 @@ impl Impl {
         };
 
         let meta = ctx.interface.join(format_ident!("__meta"));
-        let cons = with_import!(meta => register_impl_inner(ctx))?;
+        let cons = import([meta], ctx, finish_import)?;
 
         let inherent_impl = (!inherents.is_empty()).then(|| {
             quote! {
@@ -152,6 +152,15 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
     // The impl and its TAG const are emitted in the meta-import continuation,
     // where interface defaults and `unsafe_assume_unique` are known.
     impl_.codegen(input, tag)
+}
+
+// Terminal import continuation: decode the captured `Context` and the gathered
+// interface meta, then finish registering the impl. A pure fn so the terminal
+// `__import_advance` step can re-invoke it without proc-macro-server state.
+pub fn finish_import(raw: RawImport) -> Result<TokenStream> {
+    let (ctx, mut imported) = raw.decode::<Context, InterfaceMeta>()?;
+    let meta = imported.pop().unwrap();
+    register_impl_inner(ctx, meta)
 }
 
 fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream> {
