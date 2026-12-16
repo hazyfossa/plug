@@ -1,5 +1,4 @@
 // TODOs:
-// dyn path
 // storage model (blocked on paradigm)
 // (try to) rewrite attr parsing
 // resolve `cfg` attrs
@@ -36,7 +35,10 @@ pub fn __import_advance(input: TokenStream) -> TokenStream {
     let chain = syn::parse_macro_input!(input as meta_passing::ImportChain);
     // Impl registration is the only import-chain user, so its pure continuation
     // is reconstructed here from the chain tokens rather than carried through them.
-    expand(meta_passing::import_advance(chain, interface::finish_import))
+    expand(meta_passing::import_advance(
+        chain,
+        interface::finish_import,
+    ))
 }
 
 #[proc_macro_derive(Data, attributes(serde))]

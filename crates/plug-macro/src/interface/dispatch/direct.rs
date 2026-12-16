@@ -9,9 +9,7 @@ use crate::{
     parse::PathExt,
 };
 
-use super::{
-    DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback,
-};
+use super::{DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback};
 
 // Technically, this is a self-referrential struct
 struct ImplRef {
@@ -174,9 +172,6 @@ pub fn dispatch(
     assoc_types: &[AssocType],
     assume_unique: bool,
 ) -> Result<TokenStream> {
-    // TODO: consider making "dyn" the default, switch to static when first impl seen
-    // Pros: no annoying error on first write
-    // Cons: goes against "make perf cost explicit"
     let impls = resolve_impls(target, name)?;
 
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
@@ -418,8 +413,15 @@ mod tests {
             })
             .collect();
 
-        let tokens =
-            dispatch(&target, &ident("Test"), &methods, Vec::new(), &assoc_types, false).unwrap();
+        let tokens = dispatch(
+            &target,
+            &ident("Test"),
+            &methods,
+            Vec::new(),
+            &assoc_types,
+            false,
+        )
+        .unwrap();
         let file: syn::File = syn::parse2(tokens).unwrap();
 
         for carrier in ["Object", "Config", "Other"] {
@@ -443,7 +445,10 @@ mod tests {
             let getter = getters
                 .next()
                 .unwrap_or_else(|| panic!("no current_tag on {carrier}"));
-            assert!(getters.next().is_none(), "duplicate current_tag on {carrier}");
+            assert!(
+                getters.next().is_none(),
+                "duplicate current_tag on {carrier}"
+            );
 
             assert!(
                 matches!(getter.sig.inputs.first(),

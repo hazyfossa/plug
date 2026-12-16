@@ -131,6 +131,15 @@ fn assoc_method(method: &Method) -> TokenStream {
     interface_method(method, await_if_async(method, call))
 }
 
+#[cfg(feature = "dyn")]
+fn is_supported() -> bool {
+    true
+}
+#[cfg(not(feature = "dyn"))]
+fn is_supported() -> bool {
+    false
+}
+
 pub fn dispatch(
     name: &Ident,
     methods: &[Method],
@@ -139,6 +148,10 @@ pub fn dispatch(
     shared: bool,
     inline: Option<usize>,
 ) -> Result<TokenStream> {
+    if !is_supported() {
+        bail!(=> "Not supported: current cargo tree does not enable plug/dyn feature")
+    }
+
     let cap = inline.unwrap_or(DEFAULT_INLINE);
 
     let shared_bounds = if shared {
@@ -165,7 +178,10 @@ pub fn dispatch(
     // By-value (and other typed) receivers cannot be expressed on a
     // dyn-compatible mirror; only borrowed receivers dispatch here.
     for method in &dispatched.stateful {
-        if !matches!(method.receiver().unwrap().kind, syn::ReceiverKind::Reference(..)) {
+        if !matches!(
+            method.receiver().unwrap().kind,
+            syn::ReceiverKind::Reference(..)
+        ) {
             bail!(method.name => "By-value `self` receivers are not supported with dynamic dispatch");
         }
     }

@@ -46,8 +46,7 @@ where
 pub type DynAsyncMethod<T, const LIKELY_SYNC: bool = false> =
     AsyncMethod<Pin<Box<dyn Future<Output = T>>>, LIKELY_SYNC>;
 
-// Erased future for a stateful async method: it borrows the receiver, so it
-// carries the receiver's lifetime rather than being 'static like DynAsyncMethod.
+// TODO
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 impl<F: Future + 'static, const LIKELY_SYNC: bool> AsyncMethod<F, LIKELY_SYNC>
@@ -97,8 +96,14 @@ mod tests {
 
     #[test]
     fn box_dynamic_preserves_the_state() {
-        assert!(matches!(Am::Direct(5).box_dynamic(), DynAsyncMethod::Direct(5)));
-        assert!(matches!(Am::Finished.box_dynamic(), DynAsyncMethod::Finished));
+        assert!(matches!(
+            Am::Direct(5).box_dynamic(),
+            DynAsyncMethod::Direct(5)
+        ));
+        assert!(matches!(
+            Am::Finished.box_dynamic(),
+            DynAsyncMethod::Finished
+        ));
 
         let mut deferred = Am::Deferred(ready(9)).box_dynamic();
         assert_eq!(Pin::new(&mut deferred).poll(&mut cx()), Poll::Ready(9));

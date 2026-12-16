@@ -14,10 +14,6 @@ use crate::{
 pub mod direct;
 pub mod dynamic;
 
-// Dispatched methods grouped by the carrier their determinant inspects. Both
-// the direct (product-enum) and dynamic (erased) paths emit one impl block per
-// carrier — `Object`, `Tag`, and each associated product — so they share this
-// classification rather than re-filtering by determinant.
 pub struct Dispatched<'a> {
     pub stateful: Vec<&'a Method>,
     pub tag: Vec<&'a Method>,
@@ -42,9 +38,9 @@ impl<'a> Dispatched<'a> {
     }
 
     pub fn assoc_for(&self, name: &Ident) -> impl Iterator<Item = &'a Method> {
-        self.assoc.iter().copied().filter(move |m| {
-            matches!(&m.determinant, Determinant::Assoc { assoc, .. } if assoc == name)
-        })
+        self.assoc.iter().copied().filter(
+            move |m| matches!(&m.determinant, Determinant::Assoc { assoc, .. } if assoc == name),
+        )
     }
 
     pub fn has_statics(&self) -> bool {
@@ -52,8 +48,6 @@ impl<'a> Dispatched<'a> {
     }
 }
 
-// An interface-facing method: the determinant's carrier becomes the receiver,
-// so the signature is shared across dispatch paths; only the body differs.
 pub fn interface_method(method: &Method, body: TokenStream) -> TokenStream {
     let sig = method.signature(CallTarget::Interface);
     quote! { pub #sig { #body } }
@@ -63,8 +57,6 @@ pub fn current_tag_sig() -> TokenStream {
     quote! { pub fn current_tag(&self) -> Tag }
 }
 
-// With `unsafe_assume_unique` the caller guarantees a canonical tag, so the
-// fallthrough is impossible; otherwise it is a safe panic.
 pub fn invalid_tag_fallback(assume_unique: bool) -> TokenStream {
     if assume_unique {
         quote! { unsafe { ::core::hint::unreachable_unchecked() } }
@@ -133,7 +125,9 @@ pub fn dispatch(
     inline: Option<usize>,
 ) -> Result<TokenStream> {
     match target.mode {
-        Mode::Dynamic => dynamic::dispatch(name, methods, assoc_types, assume_unique, shared, inline),
+        Mode::Dynamic => {
+            dynamic::dispatch(name, methods, assoc_types, assume_unique, shared, inline)
+        }
         _ => direct::dispatch(target, name, methods, traits, assoc_types, assume_unique),
     }
 }

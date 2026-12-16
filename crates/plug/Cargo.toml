@@ -11,7 +11,7 @@ dyn-utils = { version = "0.1.1", optional = true }
 link-section = { version = "0.19.5", optional = true }
 
 [features]
-dyn = ["dep:dyn-utils", "dep:link-section"]
+dyn = ["dep:dyn-utils", "dep:link-section", "plug-macro/dyn"]
 default = ["dyn"]
 
 [dev-dependencies]

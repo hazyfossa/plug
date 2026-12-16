@@ -380,8 +380,6 @@ pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Resul
 
 // Interface meta is imported by impls
 
-// One entry per associated type: its name plus an optional default. Merges what
-// used to be separate name-only and default-only lists.
 pub struct AssocMeta {
     pub name: Ident,
     pub default: Option<Type>,
