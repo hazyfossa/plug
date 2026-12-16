@@ -208,6 +208,11 @@ impl InterfaceShape {
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
             assume_unique: AssumeUnique(self.options.assume_unique),
+            tag_repr: self
+                .options
+                .tag_repr
+                .clone()
+                .unwrap_or_else(|| parse_quote! { &'static str }),
             assoc_defaults: Many::from(assoc_defaults).into(),
             const_methods: const_methods.into(),
             variable_async_methods: variable_async_methods.into(),
@@ -262,13 +267,11 @@ impl InterfaceShape {
             #maybe_remote
 
             // A tag is a thin pointer to its repr, which lives in a private
-            // 'static const allocation. Every tag is pointer-sized regardless of
-            // the repr, and dispatch compares pointers, not repr contents.
+            // 'static allocation. Every tag is pointer-sized regardless of the repr.
             #[derive(Clone, Copy)]
             pub struct Tag(&'static #tag_repr);
 
-            // Pointer equality: distinct tags are distinct allocations, so this
-            // is what makes tag dispatch a chain of pointer comparisons.
+            // Pointer equality: distinct tags point to distinct static locations
             impl PartialEq for Tag {
                 fn eq(&self, other: &Self) -> bool {
                     ::core::ptr::eq(self.0, other.0)
@@ -400,6 +403,7 @@ parse!(
     struct InterfaceMeta {
         mode: Mode,
         assume_unique: AssumeUnique,
+        tag_repr: Type,
         assoc_defaults: Bracketed<Many<AssocDefault>>,
         const_methods: Many<Ident, BTreeSet<Ident>>,
         // TODO: revisit this once we settle the AsyncMethod flow

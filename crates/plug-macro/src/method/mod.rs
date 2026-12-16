@@ -62,17 +62,6 @@ impl Method {
         let mut method = Self::parse(attrs, sig, assoc_types)?;
         method.determinant = Determinant::resolve(&method)?;
 
-        if matches!(method.fn_kind, FnKind::Const) {
-            // Const methods are not supported as trait items by rustc
-            // const-ness is later restored by redirecting the call chain
-            // through an inherent impl
-            sig.constness = None;
-
-            // This silences an inaccurate warning, which happens
-            // because of our const-method redirection through inherents
-            attrs.push(parse_quote!(#[allow(dead_code)]));
-        }
-
         Ok(method)
     }
 
@@ -81,11 +70,11 @@ impl Method {
     }
 
     fn parse(
-        attrs: &mut Vec<Attribute>,
+        fn_attrs: &mut Vec<Attribute>,
         sig: &mut Signature,
         assoc_types: &[Ident],
     ) -> Result<Self> {
-        let attrs: MethodAttrs = parse_attrs(attrs)?;
+        let attrs: MethodAttrs = parse_attrs(fn_attrs)?;
         let is_final = attrs.is_final;
 
         let name = sig.ident.clone();
@@ -137,6 +126,17 @@ impl Method {
             Some(_) => Determinant::SelfValue,
             None => Determinant::Tag,
         };
+
+        if matches!(fn_kind, FnKind::Const) {
+            // Const methods are not supported as trait items by rustc
+            // const-ness is later restored by redirecting the call chain
+            // through an inherent impl
+            sig.constness = None;
+
+            // This silences an inaccurate warning, which happens
+            // because of our const-method redirection through inherents
+            fn_attrs.push(parse_quote!(#[allow(dead_code)]));
+        }
 
         Ok(Self {
             name,

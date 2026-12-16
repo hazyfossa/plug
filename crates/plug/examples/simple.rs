@@ -1,58 +1,63 @@
 use plug::plug;
 
-#[plug(implement::Impl)]
-trait Test {
+#[plug(first_impl::FirstImpl, second_impl::SecondImpl)]
+trait Subsystem {
     type Config;
 
     fn constructor(config: Self::Config) -> Self;
-    async fn foo(&self) -> bool;
-    const fn bar(&self) -> &String;
+    const fn act(&self);
 }
 
-mod implement {
-    use super::Test;
+mod first_impl {
+    use super::Subsystem;
     use plug::plug;
 
     pub struct Config {
         pub foo: usize,
     }
 
-    pub struct Impl {
+    pub struct FirstImpl {
         bar: String,
     }
 
     #[plug]
-    impl Test::Interface for Impl {
+    impl Subsystem::Interface for FirstImpl {
         type Config = Config;
 
-        fn constructor(config: Self::Config) -> Test::Object {
+        fn constructor(config: Self::Config) -> Subsystem::Object {
             Self {
                 bar: config.foo.to_string(),
             }
             .into()
         }
 
-        async fn foo(&self) -> bool {
-            self.bar == "1"
-        }
-
-        #[plug(const)]
-        fn bar(&self) -> &String {
-            &self.bar
+        const fn act(&self) {
+            let _ = self.bar;
         }
     }
 }
 
-#[allow(unused)]
-async fn do_something() {
-    let config: Test::Config = implement::Config { foo: 2 }.into();
+mod second_impl {
+    use plug::plug;
 
-    let x = config.constructor();
+    use crate::Subsystem;
 
-    let tag = Test::parse_tag("Impl").expect("Provided invalid tag");
+    pub struct SecondImpl {}
 
-    let a = x.bar();
-    let b = x.foo().await;
+    #[plug]
+    impl Subsystem::Interface for SecondImpl {
+        type Config = ();
+
+        fn constructor(_config: Self::Config) -> Subsystem::Object {
+            Self {}.into()
+        }
+
+        const fn act(&self) {}
+    }
 }
 
-fn main() {}
+fn main() {
+    let config: Subsystem::Config = first_impl::Config { foo: 2 }.into();
+    let instance = config.constructor(); // This will automatically dispatch via first_impl::Impl
+    instance.act();
+}

@@ -206,18 +206,23 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         };
     }
 
-    // The repr stays inline in the impl; `define` is only `unsafe` when the
-    // interface asserts tag uniqueness.
+    //
     let tag_type = quote! { <#interface::Descriptor as ::plug::InterfaceDescriptor>::Tag };
+    let tag_repr = meta.tag_repr;
     let repr = tag.inner;
+
     let define_call = if meta.assume_unique.0 {
-        quote! { unsafe { #tag_type::define(&#repr) } }
+        quote! { unsafe { #tag_type::define(&REPR) } }
     } else {
-        quote! { #tag_type::define(&#repr) }
+        quote! { #tag_type::define(&REPR) }
     };
+
     let tagged_impl = quote! {
         impl ::plug::Tagged<#interface::Descriptor> for #object {
-            const TAG: #tag_type = #define_call;
+            const TAG: #tag_type = {
+                static REPR: #tag_repr = #repr;
+                #define_call
+            };
         }
     };
 
