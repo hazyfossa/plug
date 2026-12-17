@@ -158,6 +158,9 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
 // interface meta, then finish registering the impl. A pure fn so the terminal
 // `__import_advance` step can re-invoke it without proc-macro-server state.
 pub fn finish_import(raw: RawImport) -> Result<TokenStream> {
+    if raw.aux_starts_with("__plug_interface") {
+        return super::finish_interface_import(raw);
+    }
     let (ctx, mut imported) = raw.decode::<Context, InterfaceMeta>()?;
     let meta = imported.pop().unwrap();
     register_impl_inner(ctx, meta)
@@ -212,6 +215,9 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
             &assoc_names,
             &mut item_impl,
         )?),
+        // An inherit interface exports its effective (resolved) mode, so impls
+        // never observe Inherit here.
+        Mode::Inherit => bail!(=> "inherit mode must be resolved before impl registration"),
     };
 
     for sig in impl_methods.inner {

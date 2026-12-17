@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::{ToTokens, quote};
 use syn::{Ident, Path, Result, parse::Parse};
 
@@ -23,6 +23,16 @@ pub struct RawImport {
 }
 
 impl RawImport {
+    // The aux is self-describing: a leading keyword selects the continuation
+    // (interface-inherit vs impl registration).
+    pub fn aux_starts_with(&self, keyword: &str) -> bool {
+        self.aux
+            .clone()
+            .into_iter()
+            .next()
+            .is_some_and(|tree| matches!(tree, TokenTree::Ident(ident) if ident == keyword))
+    }
+
     pub fn decode<Aux: Parse, Imp: Parse>(self) -> Result<(Aux, Vec<Imp>)> {
         let aux = syn::parse2(self.aux)?;
 

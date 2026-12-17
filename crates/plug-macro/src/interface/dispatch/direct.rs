@@ -3,18 +3,17 @@ use quote::{format_ident, quote};
 use syn::{Ident, Path, Result, Type, parse_quote};
 
 use crate::{
-    amyhow,
-    interface::{AssocType, Mode, implement::registered_module_object_marker},
+    interface::AssocType,
     method::{CallTarget, Determinant, Method},
-    parse::PathExt,
 };
 
 use super::{DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback};
 
 // Technically, this is a self-referrential struct
-struct ImplRef {
-    path: Path,
-    variant: Ident,
+#[derive(Clone)]
+pub(crate) struct ImplRef {
+    pub(crate) path: Path,
+    pub(crate) variant: Ident,
 }
 
 impl ImplRef {
@@ -137,33 +136,6 @@ fn product_type(name: &Ident, derives: &[Path], fields: &[(Ident, Type)]) -> Tok
     }
 }
 
-fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> {
-    let paths = target
-        .paths
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .ok_or_else(
-            || amyhow!(name => "At least one impl or `dyn` is required for interface dispatch"),
-        )?;
-
-    paths
-        .iter()
-        .map(|path| {
-            let variant = path.last_ident()?.clone();
-
-            let path = match target.mode {
-                Mode::FromMod => {
-                    let marker = registered_module_object_marker(name);
-                    path.join(marker)
-                }
-                _ => path.clone(),
-            };
-
-            Ok(ImplRef { variant, path })
-        })
-        .collect()
-}
-
 pub fn dispatch(
     target: &DispatchTarget,
     name: &Ident,
@@ -172,7 +144,7 @@ pub fn dispatch(
     assoc_types: &[AssocType],
     assume_unique: bool,
 ) -> Result<TokenStream> {
-    let impls = resolve_impls(target, name)?;
+    let impls = target.impl_refs(name)?;
 
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
     let current_tag = current_tag_method(&impls);
@@ -398,8 +370,9 @@ mod tests {
     #[test]
     fn dispatch_emits_current_tag_on_every_determinant_carrier() {
         let target = DispatchTarget {
-            mode: Mode::Direct,
+            mode: crate::interface::Mode::Direct,
             paths: Some(vec![parse_quote!(A), parse_quote!(B)]),
+            inherit: None,
         };
         let assoc_names = [ident("Config"), ident("Other")];
         let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };

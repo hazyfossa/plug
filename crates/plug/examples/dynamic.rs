@@ -104,6 +104,4 @@ fn main() {
     assert_eq!(unit.constructor().act(), 100);
 
     assert_eq!(Subsystem::all().len(), 2);
-
-    println!("dynamic example ok");
 }

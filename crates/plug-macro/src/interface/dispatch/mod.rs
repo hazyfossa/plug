@@ -6,13 +6,16 @@ use syn::{
 };
 
 use crate::{
-    interface::{AssocType, Mode},
+    amyhow,
+    interface::{AssocType, Mode, implement::registered_module_object_marker},
     method::{CallTarget, Determinant, Method},
-    parse::Many,
+    parse::{Many, PathExt},
 };
 
 pub mod direct;
 pub mod dynamic;
+
+use direct::ImplRef;
 
 pub struct Dispatched<'a> {
     pub stateful: Vec<&'a Method>,
@@ -66,8 +69,40 @@ pub fn invalid_tag_fallback(assume_unique: bool) -> TokenStream {
 }
 
 pub struct DispatchTarget {
-    mode: Mode,
-    paths: Option<Vec<Path>>,
+    pub(crate) mode: Mode,
+    pub(crate) paths: Option<Vec<Path>>,
+    pub inherit: Option<InheritSource>,
+}
+
+pub struct InheritSource {
+    pub impls: Vec<ImplRef>,
+}
+
+pub fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> {
+    let paths = target
+        .paths
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(
+            || amyhow!(name => "At least one impl or `dyn` is required for interface dispatch"),
+        )?;
+
+    paths
+        .iter()
+        .map(|path| {
+            let variant = path.last_ident()?.clone();
+
+            let path = match target.mode {
+                Mode::FromMod => {
+                    let marker = registered_module_object_marker(name);
+                    path.join(marker)
+                }
+                _ => path.clone(),
+            };
+
+            Ok(ImplRef { variant, path })
+        })
+        .collect()
 }
 
 impl DispatchTarget {
@@ -77,6 +112,13 @@ impl DispatchTarget {
 
     pub fn supports_const(&self) -> bool {
         !matches!(self.mode, Mode::Dynamic)
+    }
+
+    pub fn impl_refs(&self, name: &Ident) -> Result<Vec<ImplRef>> {
+        match &self.inherit {
+            Some(source) => Ok(source.impls.clone()),
+            None => resolve_impls(self, name),
+        }
     }
 }
 
@@ -90,13 +132,16 @@ impl Parse for DispatchTarget {
         } else if mode_parse.peek(Token![dyn]) {
             input.parse::<Token![dyn]>()?;
             Mode::Dynamic
+        } else if mode_parse.peek(super::inherit) {
+            input.parse::<super::inherit>()?;
+            Mode::Inherit
         } else {
             Mode::Direct
         };
 
         let paths: Option<Many<Path>> = match mode {
             Mode::Direct => Some(input.parse()?),
-            Mode::FromMod => {
+            Mode::FromMod | Mode::Inherit => {
                 let content;
                 syn::parenthesized!(content in input);
                 Some(content.parse()?)
@@ -106,7 +151,11 @@ impl Parse for DispatchTarget {
 
         let paths = paths.map(|x| x.inner);
 
-        Ok(DispatchTarget { mode, paths })
+        Ok(DispatchTarget {
+            mode,
+            paths,
+            inherit: None,
+        })
     }
 }
 

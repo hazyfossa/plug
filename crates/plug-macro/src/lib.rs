@@ -5,7 +5,7 @@
 // token wormhole for assoc type defaults
 // #[plug(manual)] trait bounds
 // hint when toplevel macro is placed on `fn`
-// `inherit` mode
+// consider re-using the parent product type inside a wrapper on inherit
 
 use proc_macro::TokenStream;
 use quote::quote;
