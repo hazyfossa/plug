@@ -1,19 +1,25 @@
 use proc_macro2::{TokenStream, TokenTree};
-use quote::{ToTokens, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::{Ident, Path, Result, parse::Parse};
 
 use crate::parse::{Bracketed, Many, Tokens, parse};
 
 pub fn export<T: ToTokens>(marker: Ident, input: T) -> TokenStream {
+    let crate_export = format_ident!(
+        "{marker}_{:x}",
+        getrandom::u64().expect("Failed to generate random number")
+    );
+
     quote! {
         #[doc(hidden)]
-        macro_rules! #marker {
+        #[macro_export]
+        macro_rules! #crate_export {
             ([$($other_imports:tt)*] $($data:tt)*) => {
                 ::plug::__codegen::plug_macro::__import_advance!([[#input], $($other_imports)*] $($data)* );
             };
         }
 
-        pub(crate) use #marker;
+        pub use #crate_export as #marker;
     }
 }
 
