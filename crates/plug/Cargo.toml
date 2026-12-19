@@ -12,7 +12,6 @@ link-section = { version = "0.19.5", optional = true }
 
 [features]
 dyn = ["dep:dyn-utils", "dep:link-section", "plug-macro/dyn"]
-default = ["dyn"]
 
 [dev-dependencies]
 divan = "0.1.21"
