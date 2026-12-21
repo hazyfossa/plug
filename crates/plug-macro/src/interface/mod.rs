@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 
-use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
@@ -15,7 +14,7 @@ use crate::{
     TokenDef, bail, ensure_empty_tokens,
     meta_passing::{RawImport, export, import},
     method::{FnKind, Method},
-    parse::{Bracketed, Many, PathExt, parse, parse_attrs},
+    parse::{Bracketed, Many, PathExt, attrs, parse, parse_attrs},
     remote::remote_codegen,
     retain_by_mask,
 };
@@ -69,24 +68,16 @@ impl ToTokens for Mode {
     }
 }
 
-#[derive(FromAttributes)]
-#[darling(attributes(plug))]
-struct InterfaceOptions {
-    #[darling(default, rename = "remote")]
-    is_remote: bool,
-
-    #[darling(default, rename = "unsafe_assume_unique")]
-    assume_unique: bool,
-
-    // dyn-only: add Send + Sync bounds to the erased storage so Object is shareable.
-    #[darling(default, rename = "shared")]
-    shared: bool,
-
-    // dyn-only: inline storage capacity in bytes; larger impls fall back to the heap.
-    #[darling(default)]
-    inline: Option<usize>,
-
-    tag_repr: Option<Type>,
+attrs! {
+    struct InterfaceOptions {
+        remote: bool,
+        unsafe_assume_unique: bool,
+        // dyn-only: add Send + Sync bounds to the erased storage so Object is shareable.
+        shared: bool,
+        // dyn-only: inline storage capacity in bytes; larger impls fall back to the heap.
+        inline: Option<usize>,
+        tag_repr: Option<Type>,
+    }
 }
 
 pub struct AssocType {
@@ -260,7 +251,7 @@ impl InterfaceShape {
 
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
-            assume_unique: AssumeUnique(self.options.assume_unique),
+            assume_unique: AssumeUnique(self.options.unsafe_assume_unique),
             tag_repr: self
                 .options
                 .tag_repr
@@ -287,7 +278,7 @@ impl InterfaceShape {
         } = self;
 
         let is_dynamic = matches!(dispatch_target.mode(), Mode::Dynamic);
-        if is_dynamic && options.is_remote {
+        if is_dynamic && options.remote {
             bail!(name => "`remote` is not supported with dynamic dispatch");
         }
         if is_dynamic && !traits.is_empty() {
@@ -309,7 +300,7 @@ impl InterfaceShape {
         };
 
         let maybe_remote = options
-            .is_remote
+            .remote
             .then(|| remote_codegen(&methods, format_ident!("remote"), format_ident!("Object")))
             .transpose()?;
 
@@ -319,12 +310,12 @@ impl InterfaceShape {
             &methods,
             traits,
             &assoc_types,
-            options.assume_unique,
+            options.unsafe_assume_unique,
             options.shared,
             options.inline,
         )?;
 
-        let maybe_unsafe = options.assume_unique.then_some(quote! { unsafe });
+        let maybe_unsafe = options.unsafe_assume_unique.then_some(quote! { unsafe });
 
         let content = quote! {
             #codegen // ALL, Object

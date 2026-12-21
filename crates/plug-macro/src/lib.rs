@@ -1,9 +1,8 @@
 // TODOs:
 // storage model (blocked on paradigm)
-// (try to) rewrite attr parsing
 // resolve `cfg` attrs
 // token wormhole for assoc type defaults
-// #[plug(manual)] trait bounds
+// #[manual] trait bounds
 // hint when toplevel macro is placed on `fn`
 // consider re-using the parent product type inside a wrapper on inherit
 
@@ -20,8 +19,6 @@ mod remote;
 
 mod utils;
 use utils::*;
-
-const NAME: &str = "plug";
 
 #[proc_macro_attribute]
 pub fn plug(attrs: TokenStream, input: TokenStream) -> TokenStream {

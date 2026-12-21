@@ -268,7 +268,7 @@ mod tests {
     fn determinant_arg_is_bound_by_the_match() {
         let assoc = [ident("A"), ident("B")];
         let mut item: TraitItemFn =
-            parse_quote! { fn make(#[plug(determinant)] a: Self::A, b: Self::B); };
+            parse_quote! { fn make(#[determinant] a: Self::A, b: Self::B); };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
         let variant = ident("TestImpl");
 

@@ -1,4 +1,3 @@
-use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
@@ -6,7 +5,10 @@ use syn::{
     TraitItemFn, Type, parse_quote, spanned::Spanned,
 };
 
-use crate::{bail, interface::const_redirect, is_future, parse::parse_attrs};
+use crate::{
+    bail, interface::const_redirect, is_future,
+    parse::{attrs, parse_attrs},
+};
 
 mod args;
 mod bind;
@@ -22,15 +24,11 @@ pub enum FnKind {
     Const,
 }
 
-#[derive(FromAttributes)]
-#[darling(attributes(plug))]
-struct MethodAttrs {
-    #[darling(default, rename = "final")]
-    is_final: bool,
-    #[darling(default, rename = "const")]
-    is_const: bool,
-    #[darling(default, rename = "sync")]
-    is_sync_path: bool,
+attrs! {
+    struct MethodAttrs {
+        sealed: bool,
+        sync: bool,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -46,7 +44,7 @@ pub struct Method {
     pub ret: Type,
 
     pub fn_kind: FnKind,
-    pub is_final: bool,
+    pub is_sealed: bool,
     pub determinant: Determinant,
 }
 
@@ -87,11 +85,11 @@ impl Method {
         assoc_types: &[Ident],
     ) -> Result<Self> {
         let attrs: MethodAttrs = parse_attrs(fn_attrs)?;
-        let is_final = attrs.is_final;
+        let is_sealed = attrs.sealed;
 
         let name = sig.ident.clone();
 
-        let is_const = sig.constness.is_some() || attrs.is_const;
+        let is_const = sig.constness.is_some();
         let is_async = sig.asyncness.is_some();
 
         if is_async && is_const {
@@ -100,7 +98,7 @@ impl Method {
 
         let fn_kind = if is_async {
             FnKind::Async {
-                sync_path: attrs.is_sync_path,
+                sync_path: attrs.sync,
             }
         } else if is_const {
             FnKind::Const
@@ -156,13 +154,13 @@ impl Method {
             ret,
 
             fn_kind,
-            is_final,
+            is_sealed,
             determinant,
         })
     }
 
     pub fn requires_dispatch(&self) -> bool {
-        !self.is_final
+        !self.is_sealed
     }
 
     pub fn is_async(&self) -> bool {
@@ -348,7 +346,7 @@ mod tests {
     fn determinant_annotation_selects_the_arg() {
         let assoc = assoc_names(&["A", "B"]);
         let mut item: TraitItemFn =
-            parse_quote! { fn make(a: Self::A, #[plug(determinant)] b: Self::B); };
+            parse_quote! { fn make(a: Self::A, #[determinant] b: Self::B); };
         let method = Method::from_trait(&mut item, &assoc).unwrap();
 
         assert!(
@@ -361,7 +359,7 @@ mod tests {
 
     #[test]
     fn determinant_on_plain_arg_is_rejected() {
-        let mut item: TraitItemFn = parse_quote! { fn make(#[plug(determinant)] x: u8); };
+        let mut item: TraitItemFn = parse_quote! { fn make(#[determinant] x: u8); };
         assert!(Method::from_trait(&mut item, &[]).is_err());
     }
 
@@ -369,7 +367,7 @@ mod tests {
     fn double_determinant_is_rejected() {
         let assoc = assoc_names(&["A", "B"]);
         let mut item: TraitItemFn = parse_quote! {
-            fn make(#[plug(determinant)] a: Self::A, #[plug(determinant)] b: Self::B);
+            fn make(#[determinant] a: Self::A, #[determinant] b: Self::B);
         };
         assert!(Method::from_trait(&mut item, &assoc).is_err());
     }
@@ -378,14 +376,14 @@ mod tests {
     fn determinant_on_stateful_method_is_rejected() {
         let assoc = assoc_names(&["Config"]);
         let mut item: TraitItemFn =
-            parse_quote! { fn apply(&self, #[plug(determinant)] cfg: Self::Config); };
+            parse_quote! { fn apply(&self, #[determinant] cfg: Self::Config); };
         assert!(Method::from_trait(&mut item, &assoc).is_err());
     }
 
     #[test]
     fn impl_side_strips_determinant_annotations() {
         let mut func: ImplItemFn = parse_quote! {
-            fn make(#[plug(determinant)] cfg: Self::Config) -> Object { todo!() }
+            fn make(#[determinant] cfg: Self::Config) -> Object { todo!() }
         };
         Method::from_impl(&mut func, &assoc_names(&["Config"])).unwrap();
         assert!(!quote! { #func }.to_string().contains("plug"));

@@ -1,4 +1,3 @@
-use darling::FromAttributes;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
 use syn::{
@@ -8,13 +7,15 @@ use syn::{
 };
 
 use super::{CallTarget, bind::is_self};
-use crate::{TokenDef, bail, parse::parse_attrs};
+use crate::{
+    TokenDef, bail,
+    parse::{attrs, parse_attrs},
+};
 
-#[derive(FromAttributes)]
-#[darling(attributes(plug))]
-struct ArgAttrs {
-    #[darling(default)]
-    determinant: bool,
+attrs! {
+    struct ArgAttrs {
+        determinant: bool,
+    }
 }
 
 pub struct MethodArg {

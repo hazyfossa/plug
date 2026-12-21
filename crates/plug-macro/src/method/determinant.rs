@@ -17,7 +17,7 @@ impl Determinant {
 
         if method.receiver.is_some() {
             if let Some(arg) = marked.first() {
-                bail!(arg.ident() => "#[plug(determinant)] is only valid on associated methods");
+                bail!(arg.ident() => "#[determinant] is only valid on associated methods");
             }
             return Ok(Self::SelfValue);
         }
@@ -38,7 +38,7 @@ impl Determinant {
                     }),
                     _ => bail!(
                         method.name =>
-                        "Several associated-type arguments: annotate the dispatch target with #[plug(determinant)]"
+                        "Several associated-type arguments: annotate the dispatch target with #[determinant]"
                     ),
                 }
             }
@@ -49,11 +49,11 @@ impl Determinant {
                 }),
                 None => bail!(
                     arg.ident() =>
-                    "#[plug(determinant)] requires an associated-type argument (`Self::Assoc`)"
+                    "#[determinant] requires an associated-type argument (`Self::Assoc`)"
                 ),
             },
             [_, second, ..] => {
-                bail!(second.ident() => "Only one argument may be marked #[plug(determinant)]")
+                bail!(second.ident() => "Only one argument may be marked #[determinant]")
             }
         }
     }

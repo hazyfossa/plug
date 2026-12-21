@@ -1,7 +1,8 @@
 use plug::plug;
 
 #[plug(dyn)]
-#[plug(shared, inline = 16)]
+#[shared]
+#[inline = 16]
 trait Store {
     type Config;
 
