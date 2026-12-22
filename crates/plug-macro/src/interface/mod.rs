@@ -60,6 +60,7 @@ impl ToTokens for Mode {
 attrs! {
     struct InterfaceOptions {
         remote: bool,
+        export: bool,
         unsafe_assume_unique: bool,
         // dyn-only: add Send + Sync bounds to the erased storage so Object is shareable.
         shared: bool,
@@ -220,7 +221,7 @@ impl InterfaceShape {
             assoc_types: Many::from(assoc_metas).into(),
         };
 
-        export(format_ident!("__meta"), data)
+        export(format_ident!("__meta"), data, self.options.export)
     }
 
     fn codegen(self) -> Result<TokenStream> {

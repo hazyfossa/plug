@@ -4,22 +4,31 @@ use syn::{Ident, Path, Result, parse::Parse};
 
 use crate::parse::{Bracketed, Many, Tokens, parse};
 
-pub fn export<T: ToTokens>(marker: Ident, input: T) -> TokenStream {
-    let crate_export = format_ident!(
-        "{marker}_{:x}",
-        getrandom::u64().expect("Failed to generate random number")
-    );
+pub fn export<T: ToTokens>(marker: Ident, input: T, global: bool) -> TokenStream {
+    let (export, local_ident) = match global {
+        true => {
+            let local_ident = format_ident!(
+                "{marker}_{:x}",
+                getrandom::u64().expect("Failed to generate random number")
+            );
+
+            (quote! { pub use #local_ident as #marker; }, local_ident)
+        }
+        false => (quote! { pub(crate) use #marker; }, marker),
+    };
+
+    let maybe_macro_export = global.then_some(quote! { #[macro_export] });
 
     quote! {
         #[doc(hidden)]
-        #[macro_export]
-        macro_rules! #crate_export {
+        #maybe_macro_export
+        macro_rules! #local_ident {
             ([$($other_imports:tt)*] $($data:tt)*) => {
                 ::plug::__codegen::plug_macro::__import_advance!([[#input], $($other_imports)*] $($data)* );
             };
         }
 
-        pub use #crate_export as #marker;
+        #export
     }
 }
 
