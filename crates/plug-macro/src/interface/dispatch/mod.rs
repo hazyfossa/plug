@@ -71,11 +71,6 @@ pub fn invalid_tag_fallback(assume_unique: bool) -> TokenStream {
 pub struct DispatchTarget {
     pub(crate) mode: Mode,
     pub(crate) paths: Option<Vec<Path>>,
-    pub inherit: Option<InheritSource>,
-}
-
-pub struct InheritSource {
-    pub impls: Vec<ImplRef>,
 }
 
 pub fn resolve_impls(target: &DispatchTarget, name: &Ident) -> Result<Vec<ImplRef>> {
@@ -113,13 +108,6 @@ impl DispatchTarget {
     pub fn supports_const(&self) -> bool {
         !matches!(self.mode, Mode::Dynamic)
     }
-
-    pub fn impl_refs(&self, name: &Ident) -> Result<Vec<ImplRef>> {
-        match &self.inherit {
-            Some(source) => Ok(source.impls.clone()),
-            None => resolve_impls(self, name),
-        }
-    }
 }
 
 impl Parse for DispatchTarget {
@@ -132,16 +120,13 @@ impl Parse for DispatchTarget {
         } else if mode_parse.peek(Token![dyn]) {
             input.parse::<Token![dyn]>()?;
             Mode::Dynamic
-        } else if mode_parse.peek(super::inherit) {
-            input.parse::<super::inherit>()?;
-            Mode::Inherit
         } else {
             Mode::Direct
         };
 
         let paths: Option<Many<Path>> = match mode {
             Mode::Direct => Some(input.parse()?),
-            Mode::FromMod | Mode::Inherit => {
+            Mode::FromMod => {
                 let content;
                 syn::parenthesized!(content in input);
                 Some(content.parse()?)
@@ -151,11 +136,7 @@ impl Parse for DispatchTarget {
 
         let paths = paths.map(|x| x.inner);
 
-        Ok(DispatchTarget {
-            mode,
-            paths,
-            inherit: None,
-        })
+        Ok(DispatchTarget { mode, paths })
     }
 }
 

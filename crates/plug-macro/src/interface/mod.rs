@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
@@ -12,9 +10,9 @@ use syn::{
 
 use crate::{
     TokenDef, bail, ensure_empty_tokens,
-    meta_passing::{RawImport, export, import},
+    meta_passing::export,
     method::{FnKind, Method},
-    parse::{Bracketed, Many, PathExt, attrs, parse, parse_attrs},
+    parse::{Bracketed, Many, attrs, parse, parse_attrs},
     remote::remote_codegen,
     retain_by_mask,
 };
@@ -22,19 +20,14 @@ use crate::{
 mod dispatch;
 mod implement;
 
-use dispatch::{DispatchTarget, InheritSource, direct::ImplRef};
+use dispatch::DispatchTarget;
 
 pub use implement::{const_redirect, finish_import, register_impl};
-
-syn::custom_keyword!(inherit);
-// Marks an import-chain aux as an interface-inherit context (vs an impl Context).
-syn::custom_keyword!(__plug_interface);
 
 #[derive(Clone)]
 pub enum Mode {
     FromMod,
     Dynamic,
-    Inherit,
     Direct,
 }
 
@@ -48,9 +41,6 @@ impl Parse for Mode {
         } else if next.peek(Token![dyn]) {
             input.parse::<Token![dyn]>()?;
             Ok(Self::Dynamic)
-        } else if next.peek(inherit) {
-            input.parse::<inherit>()?;
-            Ok(Self::Inherit)
         } else {
             Ok(Self::Direct)
         }
@@ -62,7 +52,6 @@ impl ToTokens for Mode {
         match self {
             Self::FromMod => TokenDef![mod].to_tokens(tokens),
             Self::Dynamic => TokenDef![dyn].to_tokens(tokens),
-            Self::Inherit => inherit::default().to_tokens(tokens),
             Self::Direct => (),
         }
     }
@@ -210,23 +199,7 @@ impl InterfaceShape {
         Ok(ret)
     }
 
-    fn export_meta(&self) -> Result<TokenStream> {
-        let mut variable_async_methods = BTreeSet::new();
-        let mut const_methods = BTreeSet::new();
-
-        for method in &self.methods {
-            let ident = &method.name;
-            match method.fn_kind {
-                FnKind::Const => {
-                    const_methods.insert(ident.clone());
-                }
-                FnKind::Async { sync_path: true } => {
-                    variable_async_methods.insert(ident.clone());
-                }
-                _ => (),
-            };
-        }
-
+    fn export_meta(&self) -> TokenStream {
         let assoc_metas: Vec<AssocMeta> = self
             .assoc_types
             .iter()
@@ -235,19 +208,6 @@ impl InterfaceShape {
                 default: assoc.default.clone(),
             })
             .collect();
-
-        let impl_metas: Vec<ImplRefMeta> = match self.dispatch_target.mode() {
-            Mode::Direct | Mode::FromMod => self
-                .dispatch_target
-                .impl_refs(&self.name)?
-                .iter()
-                .map(|impl_| ImplRefMeta {
-                    variant: impl_.variant.clone(),
-                    path: impl_.path.clone(),
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
 
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
@@ -258,12 +218,9 @@ impl InterfaceShape {
                 .clone()
                 .unwrap_or_else(|| parse_quote! { &'static str }),
             assoc_types: Many::from(assoc_metas).into(),
-            impls: Many::from(impl_metas).into(),
-            const_methods: const_methods.into(),
-            variable_async_methods: variable_async_methods.into(),
         };
 
-        Ok(export(format_ident!("__meta"), data))
+        export(format_ident!("__meta"), data)
     }
 
     fn codegen(self) -> Result<TokenStream> {
@@ -399,187 +356,22 @@ impl InterfaceShape {
 pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Result<TokenStream> {
     ensure_empty_tokens!(trait_.generics.params, "Generic interfaces are TBD");
 
-    if matches!(attrs.mode(), Mode::Inherit) {
-        return inherit_interface(attrs, trait_);
-    }
-
     let vis = trait_.vis.clone();
 
     let shape = InterfaceShape::parse(&mut trait_, attrs)?;
 
     let name = shape.name.clone();
-    let meta = shape.export_meta()?;
-
+    let meta = shape.export_meta();
     let dispatched = shape.codegen()?;
-
-    Ok(interface_module(
-        vis,
-        name,
-        trait_,
-        meta,
-        dispatched,
-        TokenStream::new(),
-    ))
-}
-
-fn interface_module(
-    vis: syn::Visibility,
-    name: Ident,
-    trait_: ItemTrait,
-    meta: TokenStream,
-    dispatched: TokenStream,
-    extra: TokenStream,
-) -> TokenStream {
-    quote! {
-        #[allow(non_snake_case, non_camel_case_types)]
-        #vis mod #name {
-            use super::*;
-
-            #trait_ #meta #dispatched #extra
-        }
-    }
-}
-
-// An `inherit` interface cannot dispatch until it knows the parent's mode and
-// targets, which are only available through the parent's exported meta. The
-// trait declaration is emitted here (source spans keep `self` hygienic); the
-// wormhole fills the module with meta + dispatch + `From<Parent::Object>`. The
-// carried trait is re-parsed for codegen only, never re-emitted.
-fn inherit_interface(target: DispatchTarget, trait_: ItemTrait) -> Result<TokenStream> {
-    let paths = target.paths.as_deref().unwrap_or(&[]);
-    let [parent] = paths else {
-        bail!(trait_.ident => "`inherit` takes exactly one parent interface");
-    };
-    let parent = parent.clone();
-
-    let vis = trait_.vis.clone();
-    let name = trait_.ident.clone();
-
-    // Provisional Direct parse only to produce the trait declaration (rename to
-    // Interface, strip non-implementable methods); the effective mode is applied
-    // in the continuation, which re-checks mode-sensitive rules such as const.
-    let mut declaration = trait_.clone();
-    let provisional = DispatchTarget {
-        mode: Mode::Direct,
-        paths: None,
-        inherit: None,
-    };
-    InterfaceShape::parse(&mut declaration, provisional)?;
-
-    let ctx = InheritContext {
-        trait_,
-        parent: parent.clone(),
-    };
-    let source = parent.join(format_ident!("__meta"));
-    let dispatch_hole = import([source], ctx, finish_interface_import)?;
 
     Ok(quote! {
         #[allow(non_snake_case, non_camel_case_types)]
         #vis mod #name {
             use super::*;
 
-            #declaration
-            #dispatch_hole
+            #trait_ #meta #dispatched
         }
     })
-}
-
-pub struct InheritContext {
-    trait_: ItemTrait,
-    parent: Path,
-}
-
-impl Parse for InheritContext {
-    fn parse(input: ParseStream) -> Result<Self> {
-        input.parse::<__plug_interface>()?;
-        let trait_ = input.parse()?;
-        let parent = input.parse()?;
-        Ok(Self { trait_, parent })
-    }
-}
-
-impl ToTokens for InheritContext {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        __plug_interface::default().to_tokens(tokens);
-        self.trait_.to_tokens(tokens);
-        self.parent.to_tokens(tokens);
-    }
-}
-
-// Terminal continuation for an `inherit` interface: resolve the effective
-// dispatch from the parent's meta, then expand the child like a normal interface
-// plus a `From<Parent::Object>` conversion.
-pub fn finish_interface_import(raw: RawImport) -> Result<TokenStream> {
-    let (ctx, mut imported) = raw.decode::<InheritContext, InterfaceMeta>()?;
-    let parent_meta = imported.pop().unwrap();
-    let InheritContext { mut trait_, parent } = ctx;
-
-    let parent_impls: Vec<ImplRef> = parent_meta
-        .impls
-        .inner
-        .inner
-        .iter()
-        .map(|meta| ImplRef {
-            variant: meta.variant.clone(),
-            path: meta.path.clone(),
-        })
-        .collect();
-
-    let is_dyn = matches!(parent_meta.mode, Mode::Dynamic);
-    let effective = DispatchTarget {
-        mode: if is_dyn { Mode::Dynamic } else { Mode::Direct },
-        paths: None,
-        inherit: Some(InheritSource {
-            impls: if is_dyn {
-                Vec::new()
-            } else {
-                parent_impls.clone()
-            },
-        }),
-    };
-
-    // __import_advance runs inside a macro_rules expansion, where freshly
-    // generated `self` receivers lose their hygiene. Anchor the generated items
-    // to a source span carried in from the original trait so they resolve.
-    let anchor = trait_.ident.span();
-
-    let shape = InterfaceShape::parse(&mut trait_, effective)?;
-    let meta = shape.export_meta()?;
-    let dispatched = shape.codegen()?;
-    let from = inherit_from(&parent, is_dyn, &parent_impls);
-
-    let content = quote! { #meta #dispatched #from };
-    Ok(crate::respan(content, anchor))
-}
-
-fn inherit_from(parent: &Path, is_dyn: bool, impls: &[ImplRef]) -> TokenStream {
-    if is_dyn {
-        quote! {
-            impl From<#parent::Object> for Object {
-                fn from(value: #parent::Object) -> Self {
-                    let mut __any = value.__plug_into_any();
-                    for __r in REGISTRY.as_slice() {
-                        match (__r.__plug_from_any)(__any) {
-                            Ok(__obj) => return __obj,
-                            Err(__back) => __any = __back,
-                        }
-                    }
-                    panic!("inherited object's impl does not implement this interface")
-                }
-            }
-        }
-    } else {
-        let variants: Vec<&Ident> = impls.iter().map(|impl_| &impl_.variant).collect();
-        quote! {
-            impl From<#parent::Object> for Object {
-                fn from(value: #parent::Object) -> Self {
-                    match value {
-                        #(#parent::Object::#variants(__value) => Self::#variants(__value),)*
-                    }
-                }
-            }
-        }
-    }
 }
 
 // Interface meta is imported by impls
@@ -645,36 +437,5 @@ parse!(
         assume_unique: AssumeUnique,
         tag_repr: Type,
         assoc_types: Bracketed<Many<AssocMeta>>,
-        // Resolved dispatch impls (empty for dyn); lets an `inherit` child reuse
-        // the parent's exact product variants.
-        impls: Bracketed<Many<ImplRefMeta>>,
-        const_methods: Many<Ident, BTreeSet<Ident>>,
-        // TODO: revisit this once we settle the AsyncMethod flow
-        // might need more state than an Ident
-        variable_async_methods: Many<Ident, BTreeSet<Ident>>,
     }
 );
-
-// A resolved dispatch impl as carried through the meta wormhole: the product
-// variant name plus the concrete object path (module marker already joined).
-pub struct ImplRefMeta {
-    pub variant: Ident,
-    pub path: Path,
-}
-
-impl Parse for ImplRefMeta {
-    fn parse(input: ParseStream) -> Result<Self> {
-        let variant = input.parse()?;
-        input.parse::<Token![=]>()?;
-        let path = input.parse()?;
-        Ok(Self { variant, path })
-    }
-}
-
-impl ToTokens for ImplRefMeta {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        self.variant.to_tokens(tokens);
-        TokenDef![=].to_tokens(tokens);
-        self.path.to_tokens(tokens);
-    }
-}

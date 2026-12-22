@@ -20,14 +20,13 @@ pub use determinant::Determinant;
 
 pub enum FnKind {
     Regular,
-    Async { sync_path: bool },
+    Async,
     Const,
 }
 
 attrs! {
     struct MethodAttrs {
         sealed: bool,
-        sync: bool,
     }
 }
 
@@ -97,9 +96,7 @@ impl Method {
         }
 
         let fn_kind = if is_async {
-            FnKind::Async {
-                sync_path: attrs.sync,
-            }
+            FnKind::Async
         } else if is_const {
             FnKind::Const
         } else {
@@ -164,7 +161,7 @@ impl Method {
     }
 
     pub fn is_async(&self) -> bool {
-        matches!(self.fn_kind, FnKind::Async { .. })
+        matches!(self.fn_kind, FnKind::Async)
     }
 
     // At the interface boundary the determinant argument becomes the receiver,
@@ -232,7 +229,7 @@ impl Method {
             },
         };
 
-        let maybe_await = matches!(self.fn_kind, FnKind::Async { .. }).then_some(quote! { .await });
+        let maybe_await = matches!(self.fn_kind, FnKind::Async).then_some(quote! { .await });
 
         parse_quote! { #callee #access #name(#inputs) #maybe_await }
     }
@@ -255,7 +252,7 @@ impl Method {
 
     pub fn signature(&self, target: CallTarget) -> Signature {
         let modifier = match self.fn_kind {
-            FnKind::Async { .. } => Some(quote! { async }),
+            FnKind::Async => Some(quote! { async }),
             FnKind::Const => Some(quote! { const }),
             FnKind::Regular => None,
         };

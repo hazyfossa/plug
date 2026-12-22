@@ -7,7 +7,10 @@ use crate::{
     method::{CallTarget, Determinant, Method},
 };
 
-use super::{DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback};
+use super::{
+    DispatchTarget, Dispatched, current_tag_sig, interface_method, invalid_tag_fallback,
+    resolve_impls,
+};
 
 // Technically, this is a self-referrential struct
 #[derive(Clone)]
@@ -144,7 +147,7 @@ pub fn dispatch(
     assoc_types: &[AssocType],
     assume_unique: bool,
 ) -> Result<TokenStream> {
-    let impls = target.impl_refs(name)?;
+    let impls = resolve_impls(target, name)?;
 
     let tags: Vec<_> = impls.iter().map(|x| x.tag()).collect();
     let current_tag = current_tag_method(&impls);
@@ -372,7 +375,6 @@ mod tests {
         let target = DispatchTarget {
             mode: crate::interface::Mode::Direct,
             paths: Some(vec![parse_quote!(A), parse_quote!(B)]),
-            inherit: None,
         };
         let assoc_names = [ident("Config"), ident("Other")];
         let mut item: TraitItemFn = parse_quote! { fn make(cfg: Self::Config) -> Self; };

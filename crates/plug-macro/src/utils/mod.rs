@@ -30,26 +30,6 @@ macro_rules! ensure_empty_tokens {
 }
 pub(crate) use ensure_empty_tokens;
 
-// TODO: ponder on this
-// Tokens carried through the macro_rules wormhole lose receiver/keyword hygiene
-// (e.g. `self` stops resolving); re-anchor them at the invocation site.
-pub(crate) fn respan(
-    tokens: proc_macro2::TokenStream,
-    span: proc_macro2::Span,
-) -> proc_macro2::TokenStream {
-    use proc_macro2::TokenTree;
-    tokens
-        .into_iter()
-        .map(|mut tree| {
-            if let TokenTree::Group(group) = &mut tree {
-                *group = proc_macro2::Group::new(group.delimiter(), respan(group.stream(), span));
-            }
-            tree.set_span(span);
-            tree
-        })
-        .collect()
-}
-
 pub fn retain_by_mask<T>(mask: &[bool], values: &mut Vec<T>) {
     assert_eq!(mask.len(), values.len());
 

@@ -190,35 +190,14 @@ pub fn dispatch(
     let bridge_methods = dispatched.stateful.iter().map(|m| bridge_method(m));
     let object_methods = dispatched.stateful.iter().map(|m| object_method(m));
 
-    // Escape hatch letting an `inherit` child recover the concrete impl from an
-    // erased Object: dyn-utils cannot downcast `dyn Mirror`, so the mirror moves
-    // the value out as `dyn Any` (which it can). Present on every dyn interface
-    // because a parent cannot know it will be inherited from.
-    let into_any = quote! {
-        fn __plug_into_any(
-            self: ::core::pin::Pin<&mut Self>,
-        ) -> ::std::boxed::Box<dyn ::core::any::Any>
-    };
-    let into_any_bridge = quote! {
-        fn __plug_into_any(
-            self: ::core::pin::Pin<&mut Self>,
-        ) -> ::std::boxed::Box<dyn ::core::any::Any> {
-            // SAFETY: the value is moved out of the erased storage exactly once;
-            // Object::__plug_into_any forgets the source so it is never dropped again.
-            ::std::boxed::Box::new(unsafe { ::core::ptr::read(self.get_unchecked_mut()) })
-        }
-    };
-
     let mirror = quote! {
         #[#dyn_utils::dyn_object(crate = #dyn_utils #dyn_object_bounds)]
         pub trait Mirror {
             #(#mirror_methods ;)*
-            #into_any;
         }
 
         impl<__T: Interface + 'static> Mirror for __T {
             #(#bridge_methods)*
-            #into_any_bridge
         }
     };
 
@@ -231,19 +210,6 @@ pub fn dispatch(
         impl Object {
             #current_tag
             #(#object_methods)*
-
-            // Moves the concrete impl out as `dyn Any` so an `inherit` child can
-            // re-erase it. Consumes self; see the mirror bridge for the move-out.
-            #[doc(hidden)]
-            pub fn __plug_into_any(mut self) -> ::std::boxed::Box<dyn ::core::any::Any> {
-                // SAFETY: self.inner is owned and exclusively borrowed here; the
-                // value is moved out by the mirror and self is forgotten below so
-                // it is never dropped or used again.
-                let __inner = unsafe { ::core::pin::Pin::new_unchecked(&mut self.inner) };
-                let __any = __inner.__plug_into_any();
-                ::core::mem::forget(self);
-                __any
-            }
         }
 
         impl<__T: Interface + ::plug::Tagged<Descriptor> #shared_bounds + 'static> From<__T> for Object {
@@ -309,19 +275,10 @@ pub fn dispatch(
     let tags_ident = Ident::new("TAGS", name.span());
     let link_section: syn::Path = parse_quote!(::plug::__codegen::link_section);
 
-    // Per-impl attempt to re-erase a recovered `dyn Any` into this Object; used
-    // by `inherit` children's `From<Parent::Object>`. Returns the Any back on a
-    // type mismatch so the next impl can try.
-    let from_any_field = quote! {
-        pub __plug_from_any: fn(::std::boxed::Box<dyn ::core::any::Any>)
-            -> ::core::result::Result<Object, ::std::boxed::Box<dyn ::core::any::Any>>,
-    };
-
     let registry = quote! {
         pub struct Registration {
             pub tag: Tag,
             #(#reg_fields)*
-            #from_any_field
         }
 
         #[#link_section::section(typed)]
@@ -438,20 +395,13 @@ pub fn dyn_registration(
         }
     }
 
-    // Include the interface name: one type may implement several interfaces
-    // (e.g. an inherit parent and child) in the same module.
+    // Include the interface name: one type may implement several interfaces in
+    // the same module.
     let iface_name = interface.last_ident()?;
     let obj_name = object.last_ident()?;
     let reg_ident = format_ident!("__plug_reg_{iface_name}_{obj_name}");
     let tag_ident = format_ident!("__plug_tag_{iface_name}_{obj_name}");
     let link_section = quote! { ::plug::__codegen::link_section };
-
-    let from_any_field = quote! {
-        __plug_from_any: |__any| match __any.downcast::<#object>() {
-            Ok(__value) => Ok(::core::convert::Into::<#interface::Object>::into(*__value)),
-            Err(__any) => Err(__any),
-        },
-    };
 
     let registry = quote! {
         #[allow(non_upper_case_globals)]
@@ -459,7 +409,6 @@ pub fn dyn_registration(
         static #reg_ident: #interface::Registration = #interface::Registration {
             tag: #tag_expr,
             #(#static_fields)*
-            #from_any_field
         };
 
         #[allow(non_upper_case_globals)]
@@ -560,8 +509,7 @@ mod tests {
                 _ => None,
             })
             .unwrap();
-        // no fn pointer for the stateful method (tag + the universal re-erase
-        // hook are the only fields)
+        // no fn pointer for the stateful method (tag is the only field)
         assert!(
             !registration
                 .fields

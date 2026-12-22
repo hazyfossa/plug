@@ -1,4 +1,4 @@
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{Ident, Path, Result, parse::Parse};
 
@@ -29,16 +29,6 @@ pub struct RawImport {
 }
 
 impl RawImport {
-    // The aux is self-describing: a leading keyword selects the continuation
-    // (interface-inherit vs impl registration).
-    pub fn aux_starts_with(&self, keyword: &str) -> bool {
-        self.aux
-            .clone()
-            .into_iter()
-            .next()
-            .is_some_and(|tree| matches!(tree, TokenTree::Ident(ident) if ident == keyword))
-    }
-
     pub fn decode<Aux: Parse, Imp: Parse>(self) -> Result<(Aux, Vec<Imp>)> {
         let aux = syn::parse2(self.aux)?;
 
@@ -51,8 +41,6 @@ impl RawImport {
         Ok((aux, imported))
     }
 }
-
-pub type Continuation = fn(RawImport) -> Result<TokenStream>;
 
 parse!(
     struct ImportContinuation {
@@ -82,13 +70,13 @@ impl ImportChain {
 }
 
 // TODO: non-empty case can be outlined as declarative macro
-pub fn import_advance(mut chain: ImportChain, done: Continuation) -> Result<TokenStream> {
+pub fn import_advance(mut chain: ImportChain) -> Result<TokenStream> {
     match chain.remaining_sources.inner.inner.pop() {
         Some(source) => Ok(quote! { #source!(#chain); }),
         None => {
             let aux = chain.cons.inner.passed.inner;
             let imported = chain.got.inner.inner.into_iter().map(|x| x.inner).collect();
-            done(RawImport { imported, aux })
+            crate::interface::finish_import(RawImport { imported, aux })
         }
     }
 }
@@ -96,11 +84,10 @@ pub fn import_advance(mut chain: ImportChain, done: Continuation) -> Result<Toke
 pub fn import<Aux: ToTokens>(
     sources: impl IntoIterator<Item = Path>,
     aux: Aux,
-    done: Continuation,
 ) -> Result<TokenStream> {
     let sources = sources.into_iter().collect();
     let pass = aux.to_token_stream();
     let chain = ImportChain::new(sources, pass);
 
-    import_advance(chain, done)
+    import_advance(chain)
 }

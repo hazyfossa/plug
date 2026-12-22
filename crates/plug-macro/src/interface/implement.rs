@@ -1,8 +1,7 @@
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
 use syn::{
-    Ident, ImplItem, ImplItemFn, ItemImpl, Path, Result, Signature, Type, parse_quote,
-    spanned::Spanned,
+    Ident, ImplItem, ImplItemFn, ItemImpl, Path, Result, Type, parse_quote, spanned::Spanned,
 };
 
 use crate::{
@@ -10,7 +9,7 @@ use crate::{
     interface::{InterfaceMeta, Mode, dispatch::dynamic::dyn_registration},
     meta_passing::{RawImport, import},
     method::{CallTarget, FnKind, Method},
-    parse::{Many, PathExt, Tokens, parse},
+    parse::{PathExt, Tokens, parse},
 };
 
 pub fn const_redirect(name: &Ident) -> Ident {
@@ -25,7 +24,6 @@ struct Impl {
     interface: Path,
     object: Path,
     inherents: Vec<TokenStream>,
-    methods: Vec<Signature>,
 }
 
 impl Impl {
@@ -34,7 +32,6 @@ impl Impl {
             interface,
             object,
             inherents: Vec::new(),
-            methods: Vec::new(),
         }
     }
 
@@ -67,7 +64,6 @@ impl Impl {
             interface,
             object,
             inherents,
-            methods,
         } = self;
 
         let ctx = Context {
@@ -75,11 +71,10 @@ impl Impl {
             interface,
             tag: tag.into(),
             item_impl: input,
-            impl_methods: methods.into(),
         };
 
         let meta = ctx.interface.join(format_ident!("__meta"));
-        let cons = import([meta], ctx, finish_import)?;
+        let cons = import([meta], ctx)?;
 
         let inherent_impl = (!inherents.is_empty()).then(|| {
             quote! {
@@ -104,7 +99,6 @@ parse!(
         interface: Path,
         tag: Tokens,
         item_impl: ItemImpl,
-        impl_methods: Many<Signature>,
     }
 );
 
@@ -158,9 +152,6 @@ pub fn register_impl(tag: TokenStream, mut input: ItemImpl) -> Result<TokenStrea
 // interface meta, then finish registering the impl. A pure fn so the terminal
 // `__import_advance` step can re-invoke it without proc-macro-server state.
 pub fn finish_import(raw: RawImport) -> Result<TokenStream> {
-    if raw.aux_starts_with("__plug_interface") {
-        return super::finish_interface_import(raw);
-    }
     let (ctx, mut imported) = raw.decode::<Context, InterfaceMeta>()?;
     let meta = imported.pop().unwrap();
     register_impl_inner(ctx, meta)
@@ -172,7 +163,6 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
         interface,
         tag,
         mut item_impl,
-        impl_methods,
     } = ctx;
 
     let mode = meta.mode.clone();
@@ -215,25 +205,7 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
             &assoc_names,
             &mut item_impl,
         )?),
-        // An inherit interface exports its effective (resolved) mode, so impls
-        // never observe Inherit here.
-        Mode::Inherit => bail!(=> "inherit mode must be resolved before impl registration"),
     };
-
-    for sig in impl_methods.inner {
-        if meta.const_methods.inner.contains(&sig.ident) {
-            // TODO: the following currently never fires,
-            // because rustc aborts parent mod prior to macro exec
-            // with reason: (inherent) method not found
-            if sig.constness.is_none() {
-                bail!(sig.ident => "function must be const")
-            }
-        }
-
-        if meta.variable_async_methods.inner.contains(&sig.ident) {
-            todo!("variable async path");
-        };
-    }
 
     let define_call = if meta.assume_unique.0 {
         quote! { unsafe { #tag_type::define(&REPR) } }

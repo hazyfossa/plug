@@ -4,7 +4,6 @@
 // token wormhole for assoc type defaults
 // #[manual] trait bounds
 // hint when toplevel macro is placed on `fn`
-// consider re-using the parent product type inside a wrapper on inherit
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -30,12 +29,7 @@ pub fn plug(attrs: TokenStream, input: TokenStream) -> TokenStream {
 #[doc(hidden)]
 pub fn __import_advance(input: TokenStream) -> TokenStream {
     let chain = syn::parse_macro_input!(input as meta_passing::ImportChain);
-    // Impl registration is the only import-chain user, so its pure continuation
-    // is reconstructed here from the chain tokens rather than carried through them.
-    expand(meta_passing::import_advance(
-        chain,
-        interface::finish_import,
-    ))
+    expand(meta_passing::import_advance(chain))
 }
 
 #[proc_macro_derive(Data, attributes(serde))]
