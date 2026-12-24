@@ -1,9 +1,7 @@
 // TODOs:
-// storage model (blocked on paradigm)
-// resolve `cfg` attrs
+// storage model - blocked on paradigm
 // token wormhole for assoc type defaults
-// #[manual] trait bounds
-// hint when toplevel macro is placed on `fn`
+// #[manual] trait bounds - may be blocked on syntax
 
 use proc_macro::TokenStream;
 use quote::quote;
