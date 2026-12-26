@@ -204,6 +204,7 @@ fn register_impl_inner(ctx: Context, meta: InterfaceMeta) -> Result<TokenStream>
             &tag_type,
             &assoc_names,
             &mut item_impl,
+            meta.shared.0,
         )?),
     };
 

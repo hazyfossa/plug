@@ -28,14 +28,20 @@ fn interface_arg_ty(arg: &MethodArg) -> Type {
 // A stateful method's mirror signature. Async methods return a lifetime-carrying
 // erased future (they borrow the receiver); everything else matches the interface
 // signature, which already binds `Self`/`Self::Assoc` to the erased carriers.
-fn mirror_sig(method: &Method) -> Signature {
+fn mirror_sig(method: &Method, shared: bool) -> Signature {
     if method.is_async() {
         let name = &method.name;
         let mutability = &method.receiver().unwrap().mutability;
         let args = method.arguments(CallTarget::Interface);
         let ret = &method.ret;
-        parse_quote! {
-            fn #name<'a>(&'a #mutability self, #args) -> ::plug::future::BoxFuture<'a, #ret>
+        if shared {
+            parse_quote! {
+                fn #name<'a>(&'a #mutability self, #args) -> ::plug::future::BoxFutureSend<'a, #ret>
+            }
+        } else {
+            parse_quote! {
+                fn #name<'a>(&'a #mutability self, #args) -> ::plug::future::BoxFuture<'a, #ret>
+            }
         }
     } else {
         method.signature(CallTarget::Interface)
@@ -55,8 +61,8 @@ fn assoc_unwraps(method: &Method) -> TokenStream {
     quote! { #(#lets)* }
 }
 
-fn bridge_method(method: &Method) -> TokenStream {
-    let sig = mirror_sig(method);
+fn bridge_method(method: &Method, shared: bool) -> TokenStream {
+    let sig = mirror_sig(method, shared);
     let name = &method.name;
     let inputs = method.inputs(CallTarget::Interface);
     let unwraps = assoc_unwraps(method);
@@ -88,10 +94,14 @@ fn await_if_async(method: &Method, call: TokenStream) -> TokenStream {
 // The fn-pointer type stored in the registry for a static method. The determinant
 // (an assoc container) is passed explicitly; async statics return a 'static
 // erased future since their arguments are owned.
-fn registry_fn_type(method: &Method) -> Type {
+fn registry_fn_type(method: &Method, shared: bool) -> Type {
     let ret = &method.ret;
     let ret: Type = if method.is_async() {
-        parse_quote!(::plug::future::DynAsyncMethod<#ret>)
+        if shared {
+            parse_quote!(::plug::future::DynAsyncMethodSend<#ret>)
+        } else {
+            parse_quote!(::plug::future::DynAsyncMethod<#ret>)
+        }
     } else {
         ret.clone()
     };
@@ -186,8 +196,8 @@ pub fn dispatch(
         }
     }
 
-    let mirror_methods = dispatched.stateful.iter().map(|m| mirror_sig(m));
-    let bridge_methods = dispatched.stateful.iter().map(|m| bridge_method(m));
+    let mirror_methods = dispatched.stateful.iter().map(|m| mirror_sig(m, shared));
+    let bridge_methods = dispatched.stateful.iter().map(|m| bridge_method(m, shared));
     let object_methods = dispatched.stateful.iter().map(|m| object_method(m));
 
     let mirror = quote! {
@@ -196,7 +206,7 @@ pub fn dispatch(
             #(#mirror_methods ;)*
         }
 
-        impl<__T: Interface + 'static> Mirror for __T {
+        impl<__T: Interface #shared_bounds + 'static> Mirror for __T {
             #(#bridge_methods)*
         }
     };
@@ -265,7 +275,7 @@ pub fn dispatch(
         .chain(dispatched.assoc.iter())
         .map(|m| {
             let field = &m.name;
-            let ty = registry_fn_type(m);
+            let ty = registry_fn_type(m, shared);
             quote! { pub #field: #ty, }
         });
 
@@ -330,7 +340,7 @@ pub fn dispatch(
 // The registry entry initializer for one static method: a fn pointer (tag
 // determinant) or a non-capturing closure that downcasts erased assoc arguments
 // back to the impl's concrete types before forwarding the call.
-fn dyn_static_field(method: &Method, object: &Path, interface: &Path) -> Result<TokenStream> {
+fn dyn_static_field(method: &Method, object: &Path, interface: &Path, shared: bool) -> Result<TokenStream> {
     let name = &method.name;
     let iface = quote! { <#object as #interface::Interface> };
     let args = method.args();
@@ -339,7 +349,11 @@ fn dyn_static_field(method: &Method, object: &Path, interface: &Path) -> Result<
 
     let call = quote! { #iface::#name(#(#call_inputs),*) };
     let call = if async_ {
-        quote! { ::plug::future::DynAsyncMethod::Deferred(::std::boxed::Box::pin(#call)) }
+        if shared {
+            quote! { ::plug::future::DynAsyncMethodSend::Deferred(::std::boxed::Box::pin(#call)) }
+        } else {
+            quote! { ::plug::future::DynAsyncMethod::Deferred(::std::boxed::Box::pin(#call)) }
+        }
     } else {
         call
     };
@@ -382,6 +396,7 @@ pub fn dyn_registration(
     tag_type: &TokenStream,
     assoc_names: &[Ident],
     item_impl: &mut ItemImpl,
+    shared: bool,
 ) -> Result<TokenStream> {
     let tag_expr = quote! { <#object as ::plug::Tagged<#interface::Descriptor>>::TAG };
 
@@ -390,7 +405,7 @@ pub fn dyn_registration(
         if let ImplItem::Fn(func) = item {
             let method = Method::from_impl(func, assoc_names)?;
             if method.receiver().is_none() && method.requires_dispatch() {
-                static_fields.push(dyn_static_field(&method, object, interface)?);
+                static_fields.push(dyn_static_field(&method, object, interface, shared)?);
             }
         }
     }

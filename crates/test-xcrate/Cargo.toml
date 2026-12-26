@@ -1,0 +1,11 @@
+[package]
+name = "test-xcrate"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+plug = { path = "../plug", features = ["dyn"] }
+test-iface = { path = "../test-iface" }
+link-section = "0.19.5"
+dyn-utils = "0.1.1"

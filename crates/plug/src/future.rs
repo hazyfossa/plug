@@ -49,6 +49,13 @@ pub type DynAsyncMethod<T, const LIKELY_SYNC: bool = false> =
 // TODO
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
+// Send variants used by `#[shared]` interfaces so erased async methods can be
+// awaited across threads (e.g. inside `tokio::spawn`).
+pub type BoxFutureSend<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub type DynAsyncMethodSend<T, const LIKELY_SYNC: bool = false> =
+    AsyncMethod<Pin<Box<dyn Future<Output = T> + Send>>, LIKELY_SYNC>;
+
 impl<F: Future + 'static, const LIKELY_SYNC: bool> AsyncMethod<F, LIKELY_SYNC>
 where
     F::Output: Unpin,

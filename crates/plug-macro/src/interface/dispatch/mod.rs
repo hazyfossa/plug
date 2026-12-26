@@ -6,7 +6,7 @@ use syn::{
 };
 
 use crate::{
-    amyhow,
+    amyhow, bail,
     interface::{AssocType, Mode, implement::registered_module_object_marker},
     method::{CallTarget, Determinant, Method},
     parse::{Many, PathExt},
@@ -135,6 +135,19 @@ impl Parse for DispatchTarget {
         };
 
         let paths = paths.map(|x| x.inner);
+
+        if let Some(paths) = &paths {
+            for p in paths {
+                if p.segments.len() == 1 {
+                    let ident = &p.segments[0].ident;
+                    const OPTIONS: &[&str] =
+                        &["remote", "shared", "export", "unsafe_assume_unique", "inline", "tag_repr"];
+                    if OPTIONS.contains(&ident.to_string().as_str()) {
+                        bail!(ident => "`{ident}` is a helper attribute; write `#[{ident}]` above the trait, not inside `#[plug(...)]`");
+                    }
+                }
+            }
+        }
 
         Ok(DispatchTarget { mode, paths })
     }

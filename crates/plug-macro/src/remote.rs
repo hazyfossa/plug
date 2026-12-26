@@ -111,7 +111,7 @@ pub fn remote_codegen(methods: &[Method], scope_name: Ident, object: Ident) -> R
     let caller_impl = caller_impl(methods);
 
     let content = quote! {
-        mod #scope_name {
+        pub mod #scope_name {
             use super::*;
             use ::plug::remote::*;
             use ::plug::__codegen::*;

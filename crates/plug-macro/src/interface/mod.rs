@@ -213,6 +213,7 @@ impl InterfaceShape {
         let data = InterfaceMeta {
             mode: self.dispatch_target.mode().clone(),
             assume_unique: AssumeUnique(self.options.unsafe_assume_unique),
+            shared: Shared(self.options.shared),
             tag_repr: self
                 .options
                 .tag_repr
@@ -293,7 +294,7 @@ impl InterfaceShape {
             impl Eq for Tag {}
 
             impl Tag {
-                pub(crate) const #maybe_unsafe fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
+                pub const #maybe_unsafe fn define(repr: &'static #tag_repr) -> Self { Self(repr) }
             }
 
             pub fn parse_tag(
@@ -362,8 +363,27 @@ pub fn trait_to_interface(attrs: DispatchTarget, mut trait_: ItemTrait) -> Resul
     let shape = InterfaceShape::parse(&mut trait_, attrs)?;
 
     let name = shape.name.clone();
+    let shared = shape.options.shared;
     let meta = shape.export_meta();
     let dispatched = shape.codegen()?;
+
+    // `#[shared]` objects are awaited across threads, so the erased async
+    // methods must yield Send futures. async_fn_in_trait does not promise Send,
+    // which would break the Mirror bridge cast; desugar to RPITIT + Send.
+    if shared {
+        for item in &mut trait_.items {
+            if let TraitItem::Fn(f) = item
+                && f.sig.asyncness.take().is_some()
+            {
+                let ret = match &f.sig.output {
+                    syn::ReturnType::Default => parse_quote!(()),
+                    syn::ReturnType::Type(_, ty) => (*ty).clone(),
+                };
+                f.sig.output =
+                    parse_quote! { -> impl ::core::future::Future<Output = #ret> + Send };
+            }
+        }
+    }
 
     Ok(quote! {
         #[allow(non_snake_case, non_camel_case_types)]
@@ -432,10 +452,38 @@ impl quote::ToTokens for AssumeUnique {
     }
 }
 
+syn::custom_keyword!(shared);
+
+// Optional meta flag mirroring `#[shared]`: carried to impl-side registration so
+// erased async statics can use Send futures.
+#[derive(Clone, Copy)]
+pub struct Shared(pub bool);
+
+impl syn::parse::Parse for Shared {
+    fn parse(input: syn::parse::ParseStream) -> Result<Self> {
+        if input.peek(shared) {
+            input.parse::<shared>()?;
+            Ok(Self(true))
+        } else {
+            Ok(Self(false))
+        }
+    }
+}
+
+impl quote::ToTokens for Shared {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        if self.0 {
+            let kw = shared::default();
+            quote::ToTokens::to_tokens(&kw, tokens);
+        }
+    }
+}
+
 parse!(
     struct InterfaceMeta {
         mode: Mode,
         assume_unique: AssumeUnique,
+        shared: Shared,
         tag_repr: Type,
         assoc_types: Bracketed<Many<AssocMeta>>,
     }

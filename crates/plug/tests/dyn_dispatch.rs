@@ -94,6 +94,15 @@ fn shared_carriers_are_send_sync() {
 }
 
 #[test]
+fn shared_async_futures_are_send() {
+    fn assert_send<T: Send>(_: T) {}
+    let s: Store::Object = small::Small { v: 7 }.into();
+    assert_send(s.doubled());
+    let tag = Store::parse_tag("Small").unwrap();
+    assert_send(tag.tagged(3));
+}
+
+#[test]
 fn dispatch_selects_the_right_impl() {
     let s: Store::Object = small::Small { v: 7 }.into();
     assert_eq!(s.get(), 7);

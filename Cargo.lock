@@ -326,6 +326,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-iface"
+version = "0.1.0"
+dependencies = [
+ "dyn-utils",
+ "link-section",
+ "plug",
+]
+
+[[package]]
+name = "test-xcrate"
+version = "0.1.0"
+dependencies = [
+ "dyn-utils",
+ "link-section",
+ "plug",
+ "test-iface",
+]
+
+[[package]]
 name = "typewit"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
